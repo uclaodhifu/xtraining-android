@@ -40,7 +40,7 @@ jobs:
       - name: Ensure Gradle wrapper is executable
         run: |
           if [ ! -f ./gradlew ]; then
-            gradle wrapper --gradle-version 8.11.1
+            gradle wrapper --gradle-version 8.11.1 --stacktrace
           fi
           chmod +x ./gradlew
 
