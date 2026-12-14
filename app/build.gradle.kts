@@ -28,6 +28,10 @@ android {
         }
     }
 
+    androidResources {
+        localeFilters += listOf("zh", "en")
+    }
+
     signingConfigs {
         create("release") {
             val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
@@ -82,6 +86,10 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // 压缩打包 ML Kit 原生 .so，保持 arm64-v8a + armeabi-v7a 全兼容的同时将 APK 压至 < 25 MB
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
             excludes += "/META-INF/DEPENDENCIES"
@@ -137,7 +145,6 @@ dependencies {
     implementation("androidx.camera:camera-view:$cameraXVersion")
     implementation("com.google.guava:guava:33.3.1-android")
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
-    implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 
     // Kotlinx Serialization & Coroutines & OkHttp

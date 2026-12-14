@@ -81,11 +81,11 @@ jobs:
         if: ${{ github.event_name == 'push' || inputs.capture_screenshots != false }}
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk || true
-          ./gradlew recordRoborazziDebug --stacktrace || true
+          ./gradlew recordRoborazziDebug --stacktrace
           mkdir -p screenshots_out
+          find app -type f -name "*.png" -path "*screenshots*" -exec cp {} screenshots_out/ \;
           find app -type f -name "*.png" -path "*roborazzi*" -exec cp {} screenshots_out/ \; || true
-          find app/screenshots -type f -name "*.png" -exec cp {} screenshots_out/ \; || true
-          ls -lh screenshots_out/ || true
+          ls -lh screenshots_out/
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4

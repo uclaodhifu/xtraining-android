@@ -19,7 +19,7 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * 6 个核心页面 × 白天/夜间 = 12 张真实 Jetpack Compose 渲染截图（Roborazzi + Robolectric Native Graphics）
- * 输出目录：app/screenshots/*.png
+ * 输出目录：app/screenshots/ 下的 PNG 文件
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
