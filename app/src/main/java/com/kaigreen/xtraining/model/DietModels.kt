@@ -352,13 +352,13 @@ object FoodArtMapper {
     fun drawableFor(name: String): Int {
         val l = name.lowercase(Locale.US)
         return when {
+            l.contains("蛋") && !l.contains("蛋白粉") && !l.contains("蛋白棒") || l.contains("egg") -> R.drawable.food_egg
+            l.contains("蛋白粉") || l.contains("乳清") || l.contains("whey") || l.contains("protein") -> R.drawable.food_protein
             l.contains("米饭") || l.contains("糙米") || l.contains("饭") || l.contains("rice") -> R.drawable.food_rice
             l.contains("鸡") || l.contains("chicken") || l.contains("鸭") -> R.drawable.food_chicken
             l.contains("牛") || l.contains("beef") || l.contains("steak") -> R.drawable.food_beef
             l.contains("猪") || l.contains("排骨") || l.contains("pork") -> R.drawable.food_pork
             l.contains("鱼") || l.contains("虾") || l.contains("三文鱼") || l.contains("seafood") || l.contains("salmon") -> R.drawable.food_seafood
-            l.contains("蛋") || l.contains("egg") -> R.drawable.food_egg
-            l.contains("蛋白粉") || l.contains("乳清") || l.contains("whey") || l.contains("protein") -> R.drawable.food_protein
             l.contains("燕麦") || l.contains("麦片") || l.contains("oat") -> R.drawable.food_oats
             l.contains("面包") || l.contains("吐司") || l.contains("馒头") || l.contains("包子") || l.contains("bread") -> R.drawable.food_bread
             l.contains("面") || l.contains("粉") || l.contains("意面") || l.contains("noodle") || l.contains("pasta") -> R.drawable.food_noodle

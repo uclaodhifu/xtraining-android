@@ -143,8 +143,10 @@ class ScreenshotTest {
             intakeLogs = logs,
             settings = UserSettings(
                 nickname = "KaiGreen",
+                globalLb = false,
                 cycle = cycle,
                 perExerciseUnit = true,
+                exerciseUnits = mapOf("蝴蝶机夹胸" to "lb"),
                 followedRaces = setOf("hj-spring-2027", "arnold-classic-2027")
             ),
             health = HealthSnapshot(

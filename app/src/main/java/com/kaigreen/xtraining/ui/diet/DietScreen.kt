@@ -460,7 +460,7 @@ private fun DietTodayTab(
                             Image(
                                 painter = painterResource(FoodArtMapper.drawableFor(entry.name)),
                                 contentDescription = null,
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(34.dp).clip(RoundedCornerShape(10.dp))
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -575,7 +575,7 @@ private fun DietLibraryTab(
                         Image(
                             painter = painterResource(FoodArtMapper.drawableFor(food.name)),
                             contentDescription = null,
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp))
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
