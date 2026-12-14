@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">XTraining</string>
+
+    <!-- Bottom Bar 5 Tabs -->
+    <string name="tab_home">首页</string>
+    <string name="tab_log">记录</string>
+    <string name="tab_progress">进步</string>
+    <string name="tab_races">赛事</string>
+    <string name="tab_me">我</string>
+
+    <!-- Parts -->
+    <string name="part_chest">胸</string>
+    <string name="part_shoulders">肩</string>
+    <string name="part_back">背</string>
+    <string name="part_legs">腿</string>
+    <string name="part_arms">手臂</string>
+    <string name="part_abs">腹肌</string>
+    <string name="part_cardio">有氧</string>
+    <string name="rest_day">休息日</string>
+
+    <!-- Home -->
+    <string name="home_today_plan">今天练什么</string>
+    <string name="home_workout_done">今天练完了</string>
+    <string name="home_rest_subtitle">肌肉是在休息的时候长起来的，好好吃、好好睡</string>
+    <string name="home_no_records_yet">还没有记录，先从一个部位开始吧</string>
+    <string name="home_start_workout">开始训练</string>
+    <string name="home_continue_workout">继续训练</string>
+    <string name="home_view_today_workout">查看今天训练</string>
+    <string name="home_train_anyway">照常训练</string>
+    <string name="home_rest_today">今天休息</string>
+    <string name="home_finish_today">完成今天训练</string>
+    <string name="home_keep_training">还要继续练</string>
+    <string name="home_today_training">今日训练</string>
+    <string name="home_body_data">身体数据</string>
+    <string name="home_all">全部</string>
+    <string name="home_collapse">收起</string>
+    <string name="home_edit">编辑</string>
+    <string name="home_cycle">分化周期</string>
+    <string name="home_add_cycle">+ 周期</string>
+    <string name="home_weight">体重</string>
+    <string name="home_sets_7d">近 7 天组数</string>
+    <string name="home_pr">个人纪录</string>
+    <string name="home_streak">坚持</string>
+    <string name="home_sleep">睡眠</string>
+    <string name="home_steps">步数</string>
+    <string name="home_diet">饮食</string>
+    <string name="home_supplements">补剂</string>
+    <string name="home_not_connected">未连接</string>
+
+    <!-- Log -->
+    <string name="log_title">记录训练</string>
+    <string name="log_today">今天</string>
+    <string name="log_done">完成</string>
+    <string name="log_cancel">取消</string>
+    <string name="log_add_exercise">添加动作</string>
+    <string name="log_add_set">+ 加一组</string>
+    <string name="log_follow_last">照着上次练</string>
+    <string name="log_previous">上次</string>
+    <string name="log_notes">备注</string>
+    <string name="log_how_did_it_feel">今天感觉</string>
+    <string name="log_rest_pause">+ 组内暂停</string>
+    <string name="log_cardio_min">分钟</string>
+    <string name="log_exercise_lib">动作库</string>
+    <string name="log_search_exercise">搜索或输入动作名</string>
+    <string name="log_auto_rest">自动开始休息</string>
+    <string name="log_rest">休息</string>
+    <string name="log_get_ready">准备下一组</string>
+
+    <!-- Mood -->
+    <string name="mood_none">未选</string>
+    <string name="mood_0">很累</string>
+    <string name="mood_1">一般</string>
+    <string name="mood_2">还行</string>
+    <string name="mood_3">不错</string>
+    <string name="mood_4">爆表</string>
+
+    <!-- Progress -->
+    <string name="progress_title">进步</string>
+    <string name="progress_overload">渐进超负荷</string>
+    <string name="progress_best_weight">最佳重量</string>
+    <string name="progress_volume">容量</string>
+    <string name="progress_weight_trend">体重趋势 (kg)</string>
+    <string name="progress_improved">已进步</string>
+    <string name="progress_even">持平</string>
+    <string name="progress_missed">没完成</string>
+    <string name="progress_first_time">第一次</string>
+    <string name="progress_checkup">4 周训练安排体检</string>
+    <string name="progress_references">参考文献</string>
+
+    <!-- Diet & Supplements -->
+    <string name="diet_title">饮食</string>
+    <string name="diet_today">今日</string>
+    <string name="diet_library">食物库</string>
+    <string name="diet_goal">目标</string>
+    <string name="diet_supplements">补剂柜</string>
+    <string name="diet_breakfast">早餐</string>
+    <string name="diet_lunch">午餐</string>
+    <string name="diet_dinner">晚餐</string>
+    <string name="diet_snack">加餐</string>
+    <string name="diet_scan_barcode">扫条码</string>
+    <string name="diet_scan_label">拍配料表</string>
+    <string name="diet_manual_add">手动添加</string>
+    <string name="diet_protein">蛋白质</string>
+    <string name="diet_carb">碳水</string>
+    <string name="diet_fat">脂肪</string>
+    <string name="diet_kcal">千卡</string>
+    <string name="diet_remaining">还可吃</string>
+    <string name="diet_over">超出</string>
+
+    <!-- Races -->
+    <string name="races_title">赛事</string>
+    <string name="races_china">国内</string>
+    <string name="races_global">全球</string>
+    <string name="races_following">我追的</string>
+    <string name="races_past">已结束</string>
+    <string name="races_follow">追赛</string>
+    <string name="races_followed">已追</string>
+    <string name="races_add_calendar">加日历</string>
+    <string name="races_live_now">正在直播</string>
+    <string name="races_watch_live">进入直播间</string>
+    <string name="races_ended">已结束</string>
+    <string name="races_today">今天开赛</string>
+
+    <!-- Me -->
+    <string name="me_title">我</string>
+    <string name="me_nickname">你的昵称</string>
+    <string name="me_calendar">运动日历</string>
+    <string name="me_weight_unit">训练重量单位</string>
+    <string name="me_per_exercise_unit">每个动作单独选单位</string>
+    <string name="me_appearance">外观</string>
+    <string name="me_theme_system">跟随系统</string>
+    <string name="me_theme_light">白天</string>
+    <string name="me_theme_dark">夜间</string>
+    <string name="me_theme_color">主题配色</string>
+    <string name="me_cycle_plan">训练周期</string>
+    <string name="me_reminder">周期训练提醒</string>
+    <string name="me_health_connect">Health Connect 健康数据</string>
+    <string name="me_backup">备份与恢复</string>
+    <string name="me_export_backup">导出备份 JSON</string>
+    <string name="me_import_backup">从文件导入备份（兼容 iOS）</string>
+    <string name="me_paste_backup">粘贴备份内容</string>
+    <string name="me_body_weight_fixed_kg">身体体重固定使用 kg，切磅只影响训练重量显示</string>
+</resources>

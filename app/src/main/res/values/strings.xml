@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">XTraining</string>
+
+    <!-- Bottom Bar 5 Tabs -->
+    <string name="tab_home">Home</string>
+    <string name="tab_log">Log</string>
+    <string name="tab_progress">Progress</string>
+    <string name="tab_races">Races</string>
+    <string name="tab_me">Me</string>
+
+    <!-- Parts -->
+    <string name="part_chest">Chest</string>
+    <string name="part_shoulders">Shoulders</string>
+    <string name="part_back">Back</string>
+    <string name="part_legs">Legs</string>
+    <string name="part_arms">Arms</string>
+    <string name="part_abs">Abs</string>
+    <string name="part_cardio">Cardio</string>
+    <string name="rest_day">Rest Day</string>
+
+    <!-- Home -->
+    <string name="home_today_plan">Today\'s Plan</string>
+    <string name="home_workout_done">Workout Done</string>
+    <string name="home_rest_subtitle">Muscles grow while resting. Eat well and sleep well</string>
+    <string name="home_no_records_yet">No workouts yet. Pick a muscle group to start</string>
+    <string name="home_start_workout">Start Workout</string>
+    <string name="home_continue_workout">Continue Workout</string>
+    <string name="home_view_today_workout">View Today\'s Workout</string>
+    <string name="home_train_anyway">Train Anyway</string>
+    <string name="home_rest_today">Rest Today</string>
+    <string name="home_finish_today">Finish Workout</string>
+    <string name="home_keep_training">Keep Training</string>
+    <string name="home_today_training">Today\'s Workout</string>
+    <string name="home_body_data">Body Data</string>
+    <string name="home_all">All</string>
+    <string name="home_collapse">Collapse</string>
+    <string name="home_edit">Edit</string>
+    <string name="home_cycle">Cycle</string>
+    <string name="home_add_cycle">+ Cycle</string>
+    <string name="home_weight">Weight</string>
+    <string name="home_sets_7d">7-Day Sets</string>
+    <string name="home_pr">Personal Record</string>
+    <string name="home_streak">Streak</string>
+    <string name="home_sleep">Sleep</string>
+    <string name="home_steps">Steps</string>
+    <string name="home_diet">Diet</string>
+    <string name="home_supplements">Supplements</string>
+    <string name="home_not_connected">Not Connected</string>
+
+    <!-- Log -->
+    <string name="log_title">Workout Log</string>
+    <string name="log_today">Today</string>
+    <string name="log_done">Done</string>
+    <string name="log_cancel">Cancel</string>
+    <string name="log_add_exercise">Add Exercise</string>
+    <string name="log_add_set">+ Add Set</string>
+    <string name="log_follow_last">Repeat Last Session</string>
+    <string name="log_previous">Last</string>
+    <string name="log_notes">Notes</string>
+    <string name="log_how_did_it_feel">How did it feel?</string>
+    <string name="log_rest_pause">+ Rest-Pause</string>
+    <string name="log_cardio_min">min</string>
+    <string name="log_exercise_lib">Exercise Library</string>
+    <string name="log_search_exercise">Search or enter exercise</string>
+    <string name="log_auto_rest">Auto-Start Rest</string>
+    <string name="log_rest">Rest</string>
+    <string name="log_get_ready">Get Ready</string>
+
+    <!-- Mood -->
+    <string name="mood_none">None</string>
+    <string name="mood_0">Exhausted</string>
+    <string name="mood_1">Meh</string>
+    <string name="mood_2">Okay</string>
+    <string name="mood_3">Good</string>
+    <string name="mood_4">On Fire</string>
+
+    <!-- Progress -->
+    <string name="progress_title">Progress</string>
+    <string name="progress_overload">Progressive Overload</string>
+    <string name="progress_best_weight">Best Weight</string>
+    <string name="progress_volume">Volume</string>
+    <string name="progress_weight_trend">Body Weight (kg)</string>
+    <string name="progress_improved">Improved</string>
+    <string name="progress_even">Even</string>
+    <string name="progress_missed">Missed</string>
+    <string name="progress_first_time">First Time</string>
+    <string name="progress_checkup">4-Week Checkup</string>
+    <string name="progress_references">References</string>
+
+    <!-- Diet & Supplements -->
+    <string name="diet_title">Diet</string>
+    <string name="diet_today">Today</string>
+    <string name="diet_library">Foods</string>
+    <string name="diet_goal">Goal</string>
+    <string name="diet_supplements">Supplements</string>
+    <string name="diet_breakfast">Breakfast</string>
+    <string name="diet_lunch">Lunch</string>
+    <string name="diet_dinner">Dinner</string>
+    <string name="diet_snack">Snack</string>
+    <string name="diet_scan_barcode">Scan Barcode</string>
+    <string name="diet_scan_label">Scan Nutrition Label</string>
+    <string name="diet_manual_add">Manual Add</string>
+    <string name="diet_protein">Protein</string>
+    <string name="diet_carb">Carbs</string>
+    <string name="diet_fat">Fat</string>
+    <string name="diet_kcal">kcal</string>
+    <string name="diet_remaining">Remaining</string>
+    <string name="diet_over">Over</string>
+
+    <!-- Races -->
+    <string name="races_title">Races</string>
+    <string name="races_china">China</string>
+    <string name="races_global">Global</string>
+    <string name="races_following">Following</string>
+    <string name="races_past">Past</string>
+    <string name="races_follow">Follow</string>
+    <string name="races_followed">Following</string>
+    <string name="races_add_calendar">Add to Calendar</string>
+    <string name="races_live_now">Live Now</string>
+    <string name="races_watch_live">Watch Live</string>
+    <string name="races_ended">Ended</string>
+    <string name="races_today">Starts Today</string>
+
+    <!-- Me -->
+    <string name="me_title">Me</string>
+    <string name="me_nickname">Your Nickname</string>
+    <string name="me_calendar">Workout Calendar</string>
+    <string name="me_weight_unit">Weight Unit</string>
+    <string name="me_per_exercise_unit">Unit per Exercise</string>
+    <string name="me_appearance">Appearance</string>
+    <string name="me_theme_system">System</string>
+    <string name="me_theme_light">Light</string>
+    <string name="me_theme_dark">Dark</string>
+    <string name="me_theme_color">Theme Color</string>
+    <string name="me_cycle_plan">Training Cycle</string>
+    <string name="me_reminder">Cycle Reminder</string>
+    <string name="me_health_connect">Health Connect</string>
+    <string name="me_backup">Backup &amp; Restore</string>
+    <string name="me_export_backup">Export Backup JSON</string>
+    <string name="me_import_backup">Import iOS / Backup JSON</string>
+    <string name="me_paste_backup">Paste Backup JSON</string>
+    <string name="me_body_weight_fixed_kg">Body weight is always stored and displayed in kg</string>
+</resources>

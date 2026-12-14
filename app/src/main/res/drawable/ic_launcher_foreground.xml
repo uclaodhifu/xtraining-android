@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 与 iOS AppIcon icon-1024.png 精确对齐的实心几何 X 图标（完全处于 Adaptive Icon 66dp 安全区内） -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M33.54,27.21 L47.88,27.21 L54.0,39.55 L60.12,27.21 L74.46,27.21 L61.17,54.0 L74.46,80.79 L60.12,80.79 L54.0,68.45 L47.88,80.79 L33.54,80.79 L46.83,54.0 Z" />
+</vector>
