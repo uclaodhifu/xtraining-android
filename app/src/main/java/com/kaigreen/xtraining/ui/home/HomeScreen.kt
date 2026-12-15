@@ -12,33 +12,45 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kaigreen.xtraining.data.HealthConnectionState
 import com.kaigreen.xtraining.data.OverloadEngine
+import com.kaigreen.xtraining.data.SleepNight
 import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.ui.UiState
 import com.kaigreen.xtraining.ui.theme.*
 import java.text.NumberFormat
+import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+/**
+ * 首页（v1.1）：
+ * - 顶部 XTRAINING 字标与渐变大 X 卡：100% 沿用 1.0 原样，不改一像素
+ * - 下半区与身体数据墙全面升级 Pixel M3 风格（surfaceContainer 无描边卡片、FilterChip 带 ✓、分级按钮）
+ * - 点击「开始训练 / 继续训练 / + / 今日训练卡」均弹出底部全屏记录面板，不横滑切页
+ * - 国行友好：睡眠卡支持手动记录昨晚睡眠，步数卡支持手机硬件计步且不再出现「Health Connect 未连接」
+ */
 @Composable
 fun HomeScreen(
     state: UiState,
@@ -53,11 +65,14 @@ fun HomeScreen(
     onOpenDiet: () -> Unit,
     onOpenSupplements: () -> Unit,
     onOpenProgress: () -> Unit,
-    onConnectHealth: () -> Unit,
+    onTapStepsCard: () -> Unit,
+    onTapSleepCard: () -> Unit,
     onEditWorkout: (Workout) -> Unit
 ) {
     val p = LocalXtPalette.current
+    val cs = MaterialTheme.colorScheme
     val isZh = LocalIsChinese.current
+    val view = LocalView.current
     val scroll = rememberScrollState()
     var expandToday by remember { mutableStateOf(false) }
 
@@ -72,9 +87,10 @@ fun HomeScreen(
 
     val todays = state.todaysWorkouts
     val trained = todays.isNotEmpty()
-    val isRest = state.today in state.settings.restDays || (state.settings.cycle.isRestDay(state.today) && state.pickedParts == null)
+    val isRest = state.today in state.settings.restDays ||
+        (state.settings.cycle.isRestDay(state.today) && state.pickedParts == null)
     val isDone = state.today in state.settings.doneDays && trained
-    val isRestOnly = isRest && !trained && state.pickedParts == null
+    val isRestOnly = isRest && !trained && state.pickedParts == null && !state.hasDraft
 
     Column(
         modifier = Modifier
@@ -85,7 +101,7 @@ fun HomeScreen(
             .padding(top = 12.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // 1. 顶栏 XTRAINING 字标 + 日期 + 快捷加号
+        // 1. 顶栏 XTRAINING 字标（沿用 1.0）+ 日期 + 快捷加号（弹出底部记录面板）
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -94,27 +110,25 @@ fun HomeScreen(
             Column {
                 Text(
                     text = dateHeader,
-                    color = p.textSecondary,
+                    color = cs.onSurfaceVariant,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium
                 )
                 Spacer(Modifier.height(2.dp))
                 XLogoHeader()
             }
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(p.card)
-                    .border(0.5.dp, p.cardBorder, CircleShape)
-                    .clickable(onClick = onStartOrContinue),
-                contentAlignment = Alignment.Center
+            FilledTonalIconButton(
+                onClick = {
+                    Haptics.tap(view)
+                    onStartOrContinue()
+                },
+                modifier = Modifier.size(42.dp)
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, tint = p.textPrimary, modifier = Modifier.size(22.dp))
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(22.dp))
             }
         }
 
-        // 2. 今天练什么 一体大卡（唯一品牌渐变 X 时刻 + 分化周期 + 部位多选）
+        // 2. 今天练什么 一体大卡（上半区渐变大 X 卡严格沿用 1.0）
         HeroPlanCard(
             state = state,
             chosenParts = chosenParts,
@@ -129,7 +143,7 @@ fun HomeScreen(
             onOpenCycleEditor = onOpenCycleEditor
         )
 
-        // 3. 今日训练卡（今日已有记录时展示）
+        // 3. 今日训练卡
         if (trained) {
             TodayTrainingSection(
                 state = state,
@@ -139,7 +153,7 @@ fun HomeScreen(
             )
         }
 
-        // 4. 身体数据墙（2 列网格，大数字+单位克制上色）
+        // 4. 身体数据墙（Pixel M3 surfaceContainer 卡片，2 列网格）
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -148,85 +162,37 @@ fun HomeScreen(
             ) {
                 Text(
                     text = if (isZh) "身体数据" else "Body Data",
-                    color = p.textPrimary,
+                    color = cs.onBackground,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold
                 )
-                Text(
-                    text = if (isZh) "进步详情" else "Progress",
-                    color = p.accent,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clickable(onClick = onOpenProgress)
-                )
+                TextButton(onClick = onOpenProgress) {
+                    Text(
+                        text = if (isZh) "进步详情" else "Progress",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
 
-            // Row 1: 体重（固定 kg） + 近 7 天组数
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                WeightDataTile(
-                    state = state,
-                    modifier = Modifier.weight(1f),
-                    onClick = onOpenWeight
-                )
-                Sets7DataTile(
-                    state = state,
-                    modifier = Modifier.weight(1f),
-                    onClick = onOpenProgress
-                )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                WeightDataTile(state = state, modifier = Modifier.weight(1f), onClick = onOpenWeight)
+                Sets7DataTile(state = state, modifier = Modifier.weight(1f), onClick = onOpenProgress)
             }
 
-            // Row 2: 个人纪录 + 坚持天数
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                PrDataTile(
-                    state = state,
-                    modifier = Modifier.weight(1f),
-                    onClick = onOpenProgress
-                )
-                StreakDataTile(
-                    state = state,
-                    modifier = Modifier.weight(1f),
-                    onClick = onOpenProgress
-                )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                PrDataTile(state = state, modifier = Modifier.weight(1f), onClick = onOpenProgress)
+                StreakDataTile(state = state, modifier = Modifier.weight(1f), onClick = onOpenProgress)
             }
 
-            // Row 3: 睡眠 + 步数（Health Connect，未连接不闪退）
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                SleepDataTile(
-                    state = state,
-                    modifier = Modifier.weight(1f),
-                    onClick = onConnectHealth
-                )
-                StepsDataTile(
-                    state = state,
-                    modifier = Modifier.weight(1f),
-                    onClick = onConnectHealth
-                )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SleepDataTile(state = state, modifier = Modifier.weight(1f), onClick = onTapSleepCard)
+                StepsDataTile(state = state, modifier = Modifier.weight(1f), onClick = onTapStepsCard)
             }
 
-            // Row 4: 饮食 + 补剂
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                DietDataTile(
-                    state = state,
-                    modifier = Modifier.weight(1f),
-                    onClick = onOpenDiet
-                )
-                SupplementsDataTile(
-                    state = state,
-                    modifier = Modifier.weight(1f),
-                    onClick = onOpenSupplements
-                )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                DietDataTile(state = state, modifier = Modifier.weight(1f), onClick = onOpenDiet)
+                SupplementsDataTile(state = state, modifier = Modifier.weight(1f), onClick = onOpenSupplements)
             }
         }
     }
@@ -246,8 +212,9 @@ private fun HeroPlanCard(
     onFinishToday: () -> Unit,
     onOpenCycleEditor: () -> Unit
 ) {
-    val p = LocalXtPalette.current
+    val cs = MaterialTheme.colorScheme
     val isZh = LocalIsChinese.current
+    val view = LocalView.current
     val todays = state.todaysWorkouts
     val todaySets = todays.sumOf { it.setCount(state.settings.customPartMap) }
     val todayExCount = todays.sumOf { it.exercises.size }
@@ -297,7 +264,6 @@ private fun HeroPlanCard(
         }
         state.workouts.isEmpty() -> if (isZh) "还没有记录，先从一个部位开始吧" else "No logs yet. Pick a muscle group to start"
         else -> {
-            // 找距今最久未练部位
             val longest = Parts.strength.map { part ->
                 val lastDay = state.workouts.firstOrNull { part in it.parts }?.date
                 val days = if (lastDay == null) 99 else Day.between(lastDay, state.today)
@@ -313,8 +279,8 @@ private fun HeroPlanCard(
     }
 
     val buttonText = when {
-        isDone -> if (isZh) "查看今天训练" else "View Today's Workout"
-        trained || state.activeDraft != null -> if (isZh) "继续训练" else "Continue Workout"
+        isDone && !state.hasDraft -> if (isZh) "查看今天训练" else "View Today's Workout"
+        trained || state.hasDraft -> if (isZh) "继续训练" else "Continue Workout"
         isRestOnly -> if (isZh) "照常训练" else "Train Anyway"
         chosenParts.isEmpty() -> if (isZh) "开始训练" else "Start Workout"
         else -> {
@@ -328,10 +294,9 @@ private fun HeroPlanCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(cardShape)
-            .background(p.card)
-            .border(0.5.dp, p.cardBorder, cardShape)
+            .background(cs.surfaceContainer)
     ) {
-        // 上半区：黑色底 + 右侧唯一品牌渐变 X 图形
+        // 上半区：渐变大 X 卡，严格沿用 1.0，一个像素不改
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -393,7 +358,6 @@ private fun HeroPlanCard(
                     )
                 }
 
-                // 底部半透明数据胶囊（动作 / 组 / 连续天数）+ 醒目白色主按钮
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier
@@ -409,7 +373,7 @@ private fun HeroPlanCard(
                         HeroStatCell(state.streakDays.toString(), if (isZh) "连续天数" else "Streak")
                     }
 
-                    val restGlass = isRestOnly || isDone
+                    val restGlass = (isRestOnly || (isDone && !state.hasDraft))
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -421,14 +385,17 @@ private fun HeroPlanCard(
                                 color = Color.White.copy(alpha = 0.45f),
                                 shape = CircleShape
                             )
-                            .clickable(onClick = onStartOrContinue),
+                            .clickable {
+                                Haptics.tap(view)
+                                onStartOrContinue()
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (isDone) {
+                            if (isDone && !state.hasDraft) {
                                 Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                             }
                             Text(
@@ -443,12 +410,12 @@ private fun HeroPlanCard(
             }
         }
 
-        // 下半区：分化周期条 + 7 部位多选 + 底部快捷操作
+        // 下半区：Pixel M3 FilterChip 部位多选 + 分化周期 + 分级按钮
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (state.settings.cycle.on && state.settings.cycle.steps.isNotEmpty()) {
                 val c = state.settings.cycle
@@ -463,7 +430,7 @@ private fun HeroPlanCard(
                         val active = idx == curIdx
                         val label = if (isZh) "第${idx + 1}天 · ${Cycle.stepName(step, true)}"
                         else "D${idx + 1} · ${Cycle.stepName(step, false)}"
-                        GlassPillButton(
+                        PixelFilterChip(
                             text = label,
                             selected = active,
                             onClick = { onSelectCycleDay(idx) }
@@ -472,34 +439,22 @@ private fun HeroPlanCard(
                 }
             }
 
-            // 7 部位多选（两行紧凑网格）
-            val row1 = Parts.all.take(4)
-            val row2 = Parts.all.drop(4)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row1.forEach { part ->
-                        GlassPillButton(
-                            text = DataVocab.partLabel(part, isZh),
-                            selected = part in chosenParts,
-                            onClick = { onTogglePart(part) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row2.forEach { part ->
-                        GlassPillButton(
-                            text = DataVocab.partLabel(part, isZh),
-                            selected = part in chosenParts,
-                            onClick = { onTogglePart(part) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
+            // 7 部位 FilterChip（选中时左侧出现 ✓）
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Parts.all.forEach { part ->
+                    PixelFilterChip(
+                        text = DataVocab.partLabel(part, isZh),
+                        selected = part in chosenParts,
+                        onClick = { onTogglePart(part) }
+                    )
                 }
             }
 
-            // 底部动作条：今天休息 / 完成训练 / 分化周期
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -508,20 +463,28 @@ private fun HeroPlanCard(
                 if (trained && !isDone) {
                     AccentCapsuleButton(
                         text = if (isZh) "完成今天训练 · $todaySets 组" else "Finish · $todaySets sets",
-                        onClick = onFinishToday,
+                        onClick = {
+                            Haptics.success(view)
+                            onFinishToday()
+                        },
                         height = 42.dp,
                         modifier = Modifier.weight(1f)
                     )
                 } else {
-                    GlassPillButton(
+                    PixelTonalButton(
                         text = if (isRestOnly) (if (isZh) "照常训练" else "Train") else (if (isZh) "今天休息" else "Rest Today"),
-                        onClick = onToggleRest,
+                        onClick = {
+                            Haptics.tap(view)
+                            onToggleRest()
+                        },
+                        height = 42.dp,
                         modifier = Modifier.weight(1f)
                     )
                 }
-                GlassPillButton(
+                PixelOutlinedButton(
                     text = if (state.settings.cycle.on) (if (isZh) "分化周期" else "Cycle") else (if (isZh) "+ 周期" else "+ Cycle"),
                     onClick = onOpenCycleEditor,
+                    height = 42.dp,
                     icon = Icons.Rounded.Loop
                 )
             }
@@ -537,13 +500,9 @@ private fun HeroStatCell(value: String, label: String) {
             color = Color.White,
             fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
-            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+            style = TextStyle(fontFeatureSettings = "tnum")
         )
-        Text(
-            text = label,
-            color = Color.White.copy(alpha = 0.7f),
-            fontSize = 12.sp
-        )
+        Text(text = label, color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
     }
 }
 
@@ -555,12 +514,13 @@ private fun TodayTrainingSection(
     onOpenLatest: () -> Unit
 ) {
     val p = LocalXtPalette.current
+    val cs = MaterialTheme.colorScheme
     val isZh = LocalIsChinese.current
     val todays = state.todaysWorkouts.sortedBy { it.createdAt }
     val allEx = todays.flatMap { it.exercises }.filter { !(it.name.isBlank() && it.sets.isEmpty()) }
     val shown = if (expanded) allEx else allEx.take(3)
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -568,30 +528,26 @@ private fun TodayTrainingSection(
         ) {
             Text(
                 text = if (isZh) "今日训练" else "Today's Workout",
-                color = p.textPrimary,
+                color = cs.onBackground,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold
             )
-            Text(
-                text = when {
-                    allEx.size > 3 && expanded -> if (isZh) "收起" else "Collapse"
-                    allEx.size > 3 -> if (isZh) "全部 (${allEx.size})" else "All (${allEx.size})"
-                    else -> if (isZh) "编辑" else "Edit"
-                },
-                color = p.accent,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clickable {
-                    if (allEx.size > 3) onToggleExpand() else onOpenLatest()
-                }
-            )
+            TextButton(onClick = { if (allEx.size > 3) onToggleExpand() else onOpenLatest() }) {
+                Text(
+                    text = when {
+                        allEx.size > 3 && expanded -> if (isZh) "收起" else "Collapse"
+                        allEx.size > 3 -> if (isZh) "全部 (${allEx.size})" else "All (${allEx.size})"
+                        else -> if (isZh) "编辑" else "Edit"
+                    },
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
 
         GlassCard(onClick = onOpenLatest) {
             shown.forEachIndexed { idx, ex ->
-                if (idx > 0) {
-                    GlassDivider(modifier = Modifier.padding(vertical = 12.dp))
-                }
+                if (idx > 0) GlassDivider(modifier = Modifier.padding(vertical = 12.dp))
                 val isCardio = ex.isCardio(state.settings.customPartMap)
                 val inLb = state.isLbFor(ex.name)
                 val delta = if (isCardio) null else DeltaCalc.exerciseDelta(
@@ -609,7 +565,7 @@ private fun TodayTrainingSection(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = DataVocab.exerciseDisplayName(ex.name, isZh),
-                            color = p.textPrimary,
+                            color = cs.onSurface,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -618,9 +574,9 @@ private fun TodayTrainingSection(
                         Spacer(Modifier.height(3.dp))
                         Text(
                             text = WU.setsSummary(ex, inLb, isZh, state.settings.customPartMap),
-                            color = p.textSecondary,
+                            color = cs.onSurfaceVariant,
                             fontSize = 13.sp,
-                            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+                            style = TextStyle(fontFeatureSettings = "tnum"),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -632,13 +588,12 @@ private fun TodayTrainingSection(
                             color = if (delta.second == Trend.UP) p.trendUp else p.trendDown,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
-                            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+                            style = TextStyle(fontFeatureSettings = "tnum")
                         )
                     }
                 }
             }
 
-            // 训练强度条
             val latestW = todays.lastOrNull()
             if (latestW != null && latestW.setCount(state.settings.customPartMap) > 0) {
                 GlassDivider(modifier = Modifier.padding(vertical = 12.dp))
@@ -664,13 +619,14 @@ private fun DataTileShell(
     trailing: (@Composable () -> Unit)? = null
 ) {
     val p = LocalXtPalette.current
+    val cs = MaterialTheme.colorScheme
     val fg = XtColors.tileForeground(kind, p.isDark, completed)
-    val surface = XtColors.tileSurface(kind, p.isDark)
+    val surface = XtColors.tileSurface(kind, p.isDark, cs.surfaceContainer)
 
     GlassCard(
-        modifier = modifier.heightIn(min = 114.dp),
-        cornerRadius = 24.dp,
-        padding = 14.dp,
+        modifier = modifier.heightIn(min = 116.dp),
+        cornerRadius = 28.dp,
+        padding = 16.dp,
         surfaceColor = surface,
         onClick = onClick
     ) {
@@ -678,10 +634,10 @@ private fun DataTileShell(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Icon(icon, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(14.dp))
+            Icon(icon, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(15.dp))
             Text(
                 text = title,
-                color = p.textSecondary,
+                color = cs.onSurfaceVariant,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
@@ -698,9 +654,9 @@ private fun DataTileShell(
                 Text(
                     text = value,
                     color = fg,
-                    fontSize = 26.sp,
+                    fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
-                    style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+                    style = TextStyle(fontFeatureSettings = "tnum"),
                     maxLines = 1
                 )
                 if (unit.isNotEmpty()) {
@@ -719,7 +675,7 @@ private fun DataTileShell(
         Spacer(Modifier.height(6.dp))
         Text(
             text = subtitle,
-            color = p.textSecondary,
+            color = cs.onSurfaceVariant,
             fontSize = 12.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -735,7 +691,6 @@ private fun WeightDataTile(state: UiState, modifier: Modifier, onClick: () -> Un
     val prev = state.weights.dropLast(1).lastOrNull()
     val fg = XtColors.tileForeground("weight", p.isDark)
 
-    // 体重固定使用 kg！
     val value = latest?.let { WU.fmtNum(WU.round1HalfUp(it.kg)) } ?: "—"
     val sub = when {
         latest == null -> if (isZh) "点此记录体重" else "Tap to log"
@@ -821,29 +776,32 @@ private fun StreakDataTile(state: UiState, modifier: Modifier, onClick: () -> Un
     )
 }
 
+/**
+ * 睡眠卡（国行友好）：
+ * - 已记录昨晚睡眠（来自 Health Connect 或手动记录）显示时长与 7 晚迷你柱
+ * - 未记录时不出现「Health Connect 未连接」，改为「点此记录昨晚睡眠」
+ */
 @Composable
 private fun SleepDataTile(state: UiState, modifier: Modifier, onClick: () -> Unit) {
     val isZh = LocalIsChinese.current
     val p = LocalXtPalette.current
     val fg = XtColors.tileForeground("sleep", p.isDark)
-    val connected = state.health.state == HealthConnectionState.CONNECTED
     val night = state.health.lastNightSleep
 
-    val value = when {
-        !connected -> if (isZh) "未连接" else "Off"
-        night == null -> "—"
-        else -> {
-            val h = night.asleepMinutes / 60
-            val m = night.asleepMinutes % 60
-            if (isZh) "${h}h${m}m" else "${h}h ${m}m"
-        }
-    }
+    val value = if (night != null && night.asleepMinutes > 0) {
+        val h = night.asleepMinutes / 60
+        val m = night.asleepMinutes % 60
+        if (isZh) "${h}h${m}m" else "${h}h ${m}m"
+    } else "—"
+
     val goalH = state.settings.sleepGoalMin / 60.0
-    val sub = when {
-        !connected -> if (isZh) "Health Connect 未连接" else "Connect Health"
-        else -> if (isZh) "目标 ${WU.fmtNum(goalH)} 小时" else "Goal ${WU.fmtNum(goalH)}h"
+    val sub = if (night != null && night.asleepMinutes > 0) {
+        if (isZh) "目标 ${WU.fmtNum(goalH)} 小时 · 点此修改" else "Goal ${WU.fmtNum(goalH)}h · Tap to edit"
+    } else {
+        if (isZh) "点此记录昨晚睡眠" else "Tap to log last night's sleep"
     }
 
+    val hasAnySleep = state.health.sleep7Nights.any { it.asleepMinutes > 0 }
     DataTileShell(
         kind = "sleep",
         icon = Icons.Rounded.Bedtime,
@@ -853,30 +811,41 @@ private fun SleepDataTile(state: UiState, modifier: Modifier, onClick: () -> Uni
         subtitle = sub,
         modifier = modifier,
         onClick = onClick,
-        trailing = if (connected && state.health.sleep7Nights.isNotEmpty()) {
+        trailing = if (hasAnySleep) {
             { MiniBarSpark(state.health.sleep7Nights.map { it.asleepMinutes.toDouble() }, fg) }
         } else null
     )
 }
 
+/**
+ * 步数卡（国行友好）：
+ * - Health Connect 已连接或手机计步器（PHONE_SENSOR）均直接显示步数与 6 格目标进度
+ * - 无权限显示「点此允许读取步数」；本机无计步传感器显示「本机不支持计步」
+ * - 绝不出现「Health Connect 未连接」
+ */
 @Composable
 private fun StepsDataTile(state: UiState, modifier: Modifier, onClick: () -> Unit) {
     val isZh = LocalIsChinese.current
-    val connected = state.health.state == HealthConnectionState.CONNECTED
-    val steps = state.health.todaySteps
+    val p = LocalXtPalette.current
+    val fg = XtColors.tileForeground("steps", p.isDark)
+    val h = state.health
+    val activeSteps = h.state == HealthConnectionState.CONNECTED || h.state == HealthConnectionState.PHONE_SENSOR
+    val steps = h.todaySteps ?: 0L
     val fmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
 
     val value = when {
-        !connected -> if (isZh) "未连接" else "Off"
-        steps == null -> "0"
-        else -> fmt.format(steps)
+        activeSteps -> fmt.format(steps)
+        !h.stepSensorSupported -> "—"
+        else -> "—"
     }
-    val pct = if (steps != null && state.settings.stepGoal > 0) {
+    val pct = if (activeSteps && state.settings.stepGoal > 0) {
         (steps * 100.0 / state.settings.stepGoal).roundToInt()
     } else 0
+
     val sub = when {
-        !connected -> if (isZh) "点此授权步数与心率" else "Tap to connect"
-        else -> if (isZh) "目标 ${fmt.format(state.settings.stepGoal)} · $pct%" else "Goal ${fmt.format(state.settings.stepGoal)} · $pct%"
+        activeSteps -> if (isZh) "目标 ${fmt.format(state.settings.stepGoal)} · $pct%" else "Goal ${fmt.format(state.settings.stepGoal)} · $pct%"
+        !h.stepSensorSupported -> if (isZh) "本机不支持计步" else "Step sensor unsupported"
+        else -> if (isZh) "点此允许读取步数" else "Tap to allow step tracking"
     }
 
     DataTileShell(
@@ -884,10 +853,13 @@ private fun StepsDataTile(state: UiState, modifier: Modifier, onClick: () -> Uni
         icon = Icons.Rounded.DirectionsWalk,
         title = if (isZh) "步数" else "Steps",
         value = value,
-        unit = if (connected && steps != null) (if (isZh) "步" else "") else "",
+        unit = if (activeSteps && isZh) "步" else "",
         subtitle = sub,
         modifier = modifier,
-        onClick = onClick
+        onClick = onClick,
+        trailing = if (activeSteps && h.steps7Days.isNotEmpty()) {
+            { MiniBarSpark(h.steps7Days.map { it.second.toDouble() }, fg) }
+        } else null
     )
 }
 
@@ -940,5 +912,219 @@ private fun SupplementsDataTile(state: UiState, modifier: Modifier, onClick: () 
         completed = allDone,
         modifier = modifier,
         onClick = onClick
+    )
+}
+
+/**
+ * 手动记录昨晚睡眠弹窗（国行健康数据 #2）：
+ * - 入睡/起床时间滚轮选择（15 分钟步进，默认使用计划入睡/起床时间）
+ * - 实时计算并显示睡眠时长（如「7 小时 24 分」）
+ * - 归属醒来当天；支持修改与删除
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ManualSleepBottomSheet(
+    day: String,
+    existing: SleepNight?,
+    defaultBedMin: Int,
+    defaultWakeMin: Int,
+    onDismiss: () -> Unit,
+    onSave: (startEpochMs: Long, endEpochMs: Long, bedMin: Int, wakeMin: Int) -> Unit,
+    onDelete: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val isZh = LocalIsChinese.current
+    val view = LocalView.current
+    val zone = remember { ZoneId.systemDefault() }
+
+    fun epochToDayMinutes(ms: Long): Int {
+        val lt = Instant.ofEpochMilli(ms).atZone(zone).toLocalTime()
+        return lt.hour * 60 + lt.minute
+    }
+
+    var bedMin by remember {
+        mutableIntStateOf(existing?.startEpochMs?.let(::epochToDayMinutes) ?: defaultBedMin)
+    }
+    var wakeMin by remember {
+        mutableIntStateOf(existing?.endEpochMs?.let(::epochToDayMinutes) ?: defaultWakeMin)
+    }
+
+    val durationMin = ((wakeMin - bedMin + 1440) % 1440).let { if (it == 0) 480 else it }
+    val durH = durationMin / 60
+    val durM = durationMin % 60
+
+    fun formatMin(m: Int): String = String.format(Locale.US, "%02d:%02d", (m / 60) % 24, m % 60)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = cs.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isZh) "记录昨晚睡眠" else "Log Last Night's Sleep",
+                    color = cs.onSurface,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (existing != null && existing.asleepMinutes > 0) {
+                    TextButton(onClick = {
+                        Haptics.warning(view)
+                        onDelete()
+                        onDismiss()
+                    }) {
+                        Text(if (isZh) "删除" else "Delete", color = cs.error)
+                    }
+                }
+            }
+
+            // 实时计算总时长大卡片
+            GlassCard(
+                cornerRadius = 24.dp,
+                padding = 16.dp,
+                surfaceColor = cs.primaryContainer
+            ) {
+                Text(
+                    text = if (isZh) "睡眠时长（归属 $day）" else "Sleep Duration ($day)",
+                    color = cs.onPrimaryContainer.copy(alpha = 0.8f),
+                    fontSize = 13.sp
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = if (isZh) "$durH 小时 $durM 分" else "${durH}h ${durM}m",
+                    color = cs.onPrimaryContainer,
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+            }
+
+            // 入睡时间调节
+            SleepTimeStepperRow(
+                label = if (isZh) "入睡时间" else "Bedtime",
+                timeText = formatMin(bedMin),
+                onDelta = { delta ->
+                    Haptics.tap(view)
+                    bedMin = (bedMin + delta + 1440) % 1440
+                }
+            )
+
+            // 起床时间调节
+            SleepTimeStepperRow(
+                label = if (isZh) "起床时间" else "Wake Time",
+                timeText = formatMin(wakeMin),
+                onDelta = { delta ->
+                    Haptics.tap(view)
+                    wakeMin = (wakeMin + delta + 1440) % 1440
+                }
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(if (isZh) "取消" else "Cancel")
+                }
+                AccentCapsuleButton(
+                    text = if (isZh) "保存睡眠" else "Save Sleep",
+                    onClick = {
+                        val wakeDate = Day.parse(day) ?: LocalDate.now(zone)
+                        val wakeDateTime = LocalDateTime.of(wakeDate, LocalTime.of(wakeMin / 60, wakeMin % 60))
+                        val bedDate = if (bedMin >= wakeMin) wakeDate.minusDays(1) else wakeDate
+                        val bedDateTime = LocalDateTime.of(bedDate, LocalTime.of(bedMin / 60, bedMin % 60))
+                        val startMs = bedDateTime.atZone(zone).toInstant().toEpochMilli()
+                        val endMs = wakeDateTime.atZone(zone).toInstant().toEpochMilli()
+                        Haptics.success(view)
+                        onSave(startMs, endMs, bedMin, wakeMin)
+                        onDismiss()
+                    },
+                    modifier = Modifier.weight(1.4f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SleepTimeStepperRow(
+    label: String,
+    timeText: String,
+    onDelta: (Int) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    GlassCard(cornerRadius = 20.dp, padding = 14.dp) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(label, color = cs.onSurfaceVariant, fontSize = 13.sp)
+                Text(
+                    text = timeText,
+                    color = cs.onSurface,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                PixelTonalButton(text = "-15m", height = 38.dp, onClick = { onDelta(-15) })
+                PixelTonalButton(text = "+15m", height = 38.dp, onClick = { onDelta(15) })
+            }
+        }
+    }
+}
+
+/**
+ * 小米/红米自启动与省电策略说明卡（首次启用手机计步弹一次，我页可再查看）
+ */
+@Composable
+fun XiaomiStepGuideDialog(
+    onDismiss: () -> Unit,
+    onOpenAppSettings: () -> Unit
+) {
+    val isZh = LocalIsChinese.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isZh) "让后台步数更准确" else "Keep Step Counter Accurate") },
+        text = {
+            Text(
+                text = if (isZh) {
+                    "小米/红米手机请在 设置 → 应用 → XTraining 里开启「自启动」，省电策略选「无限制」，步数才会准。"
+                } else {
+                    "On Xiaomi / Redmi devices, please enable Autostart and set Battery Saver to 'No restrictions' in Settings → Apps → XTraining for accurate steps."
+                },
+                fontSize = 14.sp,
+                lineHeight = 21.sp
+            )
+        },
+        confirmButton = {
+            Button(onClick = {
+                onOpenAppSettings()
+                onDismiss()
+            }) {
+                Text(if (isZh) "去设置" else "Open Settings")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (isZh) "知道了" else "Got It")
+            }
+        }
     )
 }

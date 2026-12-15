@@ -15,14 +15,18 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -32,8 +36,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -42,49 +49,23 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
 /**
- * 顶部淡环境光背板（严格对齐 ui-rules.md 规则 1：夜间纯黑、白天 #F4F3F7 + 顶部极淡环境光）
+ * Pixel Material 3 页面纯色背景容器（不加装饰性渐变光晕）
  */
 @Composable
 fun AmbientBackdrop(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val p = LocalXtPalette.current
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(p.bg)
-    ) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(340.dp)
-        ) {
-            drawOval(
-                brush = Brush.radialGradient(
-                    colors = listOf(p.ambientMint, Color.Transparent),
-                    center = Offset(size.width * 0.16f, size.height * 0.08f),
-                    radius = size.width * 0.72f
-                ),
-                topLeft = Offset(-size.width * 0.25f, -size.height * 0.35f),
-                size = Size(size.width * 0.95f, size.height * 1.15f)
-            )
-            drawOval(
-                brush = Brush.radialGradient(
-                    colors = listOf(p.ambientCream, Color.Transparent),
-                    center = Offset(size.width * 0.85f, size.height * 0.10f),
-                    radius = size.width * 0.72f
-                ),
-                topLeft = Offset(size.width * 0.25f, -size.height * 0.32f),
-                size = Size(size.width * 0.95f, size.height * 1.15f)
-            )
-        }
-        content()
-    }
+            .background(MaterialTheme.colorScheme.background),
+        content = content
+    )
 }
 
 /**
- * 苹果风玻璃/实色主卡片（圆角 28dp，0.5dp 描边，顶部 1dp 柔和玻璃高光）
+ * Pixel Material 3 卡片：surfaceContainer 色调底、圆角 28dp、无描边无阴影
  */
 @Composable
 fun GlassCard(
@@ -95,78 +76,161 @@ fun GlassCard(
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val p = LocalXtPalette.current
     val shape = RoundedCornerShape(cornerRadius)
-    val bg = surfaceColor ?: p.card
+    val bg = surfaceColor ?: MaterialTheme.colorScheme.surfaceContainer
     val clickMod = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
 
     Column(
         modifier = modifier
             .clip(shape)
             .background(bg)
-            .border(width = 0.5.dp, color = p.cardBorder, shape = shape)
             .then(clickMod)
             .padding(padding),
         content = content
     )
 }
 
+/** Pixel M3 卡内 1dp outlineVariant 分隔线 */
 @Composable
 fun GlassDivider(modifier: Modifier = Modifier) {
-    val p = LocalXtPalette.current
     HorizontalDivider(
         modifier = modifier,
-        thickness = 0.5.dp,
-        color = p.divider
+        thickness = 1.dp,
+        color = MaterialTheme.colorScheme.outlineVariant
     )
 }
 
+/** Pixel M3 Filled 主操作按钮（例如「完成」） */
 @Composable
 fun AccentCapsuleButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    height: Dp = 52.dp,
+    height: Dp = 48.dp,
     icon: ImageVector? = null,
     enabled: Boolean = true
 ) {
-    val p = LocalXtPalette.current
-    val bgColor = if (enabled) p.accent else p.accent.copy(alpha = 0.4f)
-    Box(
-        modifier = modifier
-            .height(height)
-            .clip(CircleShape)
-            .background(bgColor)
-            .border(
-                width = 0.8.dp,
-                brush = Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.35f), Color.Transparent)
-                ),
-                shape = CircleShape
-            )
-            .clickable(enabled = enabled, onClick = onClick),
-        contentAlignment = Alignment.Center
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(height),
+        shape = CircleShape,
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 0.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(horizontal = 20.dp)
-        ) {
-            if (icon != null) {
-                Icon(icon, contentDescription = null, tint = p.onAccent, modifier = Modifier.size(18.dp))
-            }
-            Text(
-                text = text,
-                color = p.onAccent,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+        if (icon != null) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
         }
+        Text(
+            text = text,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
+/** Pixel M3 Tonal 次要操作按钮（例如「加一组」） */
+@Composable
+fun PixelTonalButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    height: Dp = 40.dp,
+    icon: ImageVector? = null,
+    enabled: Boolean = true
+) {
+    FilledTonalButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(height),
+        shape = CircleShape,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(
+            text = text,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/** Pixel M3 Outlined 整行入口按钮（例如「添加动作」） */
+@Composable
+fun PixelOutlinedButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    height: Dp = 48.dp,
+    icon: ImageVector? = null
+) {
+    OutlinedButton(
+        onClick = onClick,
+        modifier = modifier.height(height),
+        shape = CircleShape,
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 0.dp)
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(
+            text = text,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/** Pixel M3 FilterChip（选中时左侧出现 ✓ 勾选图标） */
+@Composable
+fun PixelFilterChip(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null
+) {
+    val view = LocalView.current
+    FilterChip(
+        selected = selected,
+        onClick = {
+            Haptics.tap(view)
+            onClick()
+        },
+        modifier = modifier,
+        label = {
+            Text(
+                text = text,
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        leadingIcon = when {
+            selected -> {
+                { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+            }
+            icon != null -> {
+                { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) }
+            }
+            else -> null
+        },
+        shape = RoundedCornerShape(12.dp)
+    )
+}
+
+/** 兼容原名：改为 Pixel M3 Tonal / PrimaryContainer 胶囊，无描边 */
 @Composable
 fun GlassPillButton(
     text: String,
@@ -176,35 +240,37 @@ fun GlassPillButton(
     accentWhenSelected: Boolean = true,
     icon: ImageVector? = null
 ) {
-    val p = LocalXtPalette.current
+    val cs = MaterialTheme.colorScheme
     val bg = when {
-        selected && accentWhenSelected -> p.accent
-        selected -> if (p.isDark) Color.White else Color.Black
-        else -> if (p.isDark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.055f)
+        selected && accentWhenSelected -> cs.primaryContainer
+        selected -> cs.secondaryContainer
+        else -> cs.surfaceContainerHigh
     }
     val fg = when {
-        selected && accentWhenSelected -> p.onAccent
-        selected -> if (p.isDark) Color.Black else Color.White
-        else -> p.textPrimary
+        selected && accentWhenSelected -> cs.onPrimaryContainer
+        selected -> cs.onSecondaryContainer
+        else -> cs.onSurfaceVariant
     }
     Row(
         modifier = modifier
             .clip(CircleShape)
             .background(bg)
-            .border(0.5.dp, p.cardBorder, CircleShape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 9.dp),
+            .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
-        if (icon != null) {
+        if (selected && accentWhenSelected && icon == null) {
+            Icon(Icons.Rounded.Check, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(4.dp))
+        } else if (icon != null) {
             Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(5.dp))
         }
         Text(
             text = text,
             color = fg,
-            fontSize = 14.sp,
+            fontSize = 13.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -212,8 +278,106 @@ fun GlassPillButton(
     }
 }
 
+/** Pixel M3 SingleChoiceSegmentedButtonRow 封装（用于榜单/排序/模式切换） */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PixelSegmentedRow(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val view = LocalView.current
+    SingleChoiceSegmentedButtonRow(modifier = modifier.fillMaxWidth()) {
+        options.forEachIndexed { idx, label ->
+            SegmentedButton(
+                selected = idx == selectedIndex,
+                onClick = {
+                    if (idx != selectedIndex) Haptics.tap(view)
+                    onSelect(idx)
+                },
+                shape = SegmentedButtonDefaults.itemShape(index = idx, count = options.size)
+            ) {
+                Text(
+                    text = label,
+                    fontSize = 13.sp,
+                    fontWeight = if (idx == selectedIndex) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
 /**
- * 首页左上 XTRAINING 字标（红色渐变斜体 X + 粗体字距 TRAINING）
+ * Pixel M3 Filled TextField 风格数字格：上圆角 12dp、底部 1.5dp 指示线，聚焦变主题色
+ */
+@Composable
+fun PixelFilledNumberField(
+    value: String,
+    placeholder: String,
+    onValueChange: (String) -> Unit,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default
+) {
+    val cs = MaterialTheme.colorScheme
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp, bottomStart = 2.dp, bottomEnd = 2.dp)
+
+    Column(
+        modifier = modifier
+            .height(44.dp)
+            .clip(shape)
+            .background(cs.surfaceContainerHighest)
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    color = cs.onSurfaceVariant.copy(alpha = 0.6f),
+                    fontSize = 15.sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = TextStyle(
+                    color = cs.onSurface,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    fontFeatureSettings = "tnum"
+                ),
+                cursorBrush = SolidColor(cs.primary),
+                keyboardOptions = keyboardOptions,
+                keyboardActions = KeyboardActions(onDone = { onDone() }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { focused = it.isFocused }
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (focused) 2.dp else 1.dp)
+                .background(if (focused) cs.primary else cs.outline)
+        )
+    }
+}
+
+/**
+ * 首页左上 XTRAINING 字标（沿用 1.0，一像素不动）
  */
 @Composable
 fun XLogoHeader(modifier: Modifier = Modifier) {
@@ -224,7 +388,7 @@ fun XLogoHeader(modifier: Modifier = Modifier) {
     ) {
         Text(
             text = "X",
-            style = androidx.compose.ui.text.TextStyle(
+            style = TextStyle(
                 brush = XtColors.HeroXGradient,
                 fontSize = 28.sp,
                 fontWeight = FontWeight.Black,
@@ -249,9 +413,7 @@ data class NavTabItem(
 )
 
 /**
- * 液态玻璃浮动底栏：
- * - Android 12+ 使用 RenderEffect 模糊背板，Android 9-11 退化为高质感半透明玻璃
- * - 支持水平拖动手势实时滑动选中胶囊 + 弹簧动画切页
+ * 液态玻璃浮动底栏（沿用 1.0 样式与交互不变，补充切换触感震动）
  */
 @Composable
 fun FloatingGlassBottomBar(
@@ -261,6 +423,7 @@ fun FloatingGlassBottomBar(
     modifier: Modifier = Modifier
 ) {
     val p = LocalXtPalette.current
+    val view = LocalView.current
     val density = LocalDensity.current
     var barWidthPx by remember { mutableIntStateOf(1) }
     var dragging by remember { mutableStateOf(false) }
@@ -320,6 +483,7 @@ fun FloatingGlassBottomBar(
                         onDragEnd = {
                             val target = dragFraction.roundToInt().coerceIn(0, items.lastIndex)
                             dragging = false
+                            if (target != selectedIndex) Haptics.tap(view)
                             onSelect(target)
                         },
                         onDragCancel = {
@@ -328,7 +492,6 @@ fun FloatingGlassBottomBar(
                     )
                 }
         ) {
-            // 玻璃模糊层（Android 12+ RenderEffect，以下退化为半透明玻璃）
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -340,7 +503,6 @@ fun FloatingGlassBottomBar(
                     .background(glassFill)
             )
 
-            // 玻璃描边与顶部 1dp 高光
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -355,7 +517,6 @@ fun FloatingGlassBottomBar(
                     .border(0.75.dp, glassBorder, shape)
             )
 
-            // 可拖动弹簧高亮胶囊
             val padPx = with(density) { 5.dp.toPx() }
             val innerW = (barWidthPx - padPx * 2).coerceAtLeast(1f)
             val slotW = innerW / items.size
@@ -377,7 +538,6 @@ fun FloatingGlassBottomBar(
                     )
             )
 
-            // 5 个图标与文案
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -393,7 +553,10 @@ fun FloatingGlassBottomBar(
                             .weight(1f)
                             .fillMaxHeight()
                             .pointerInput(idx) {
-                                detectTapGestures { onSelect(idx) }
+                                detectTapGestures {
+                                    if (idx != selectedIndex) Haptics.tap(view)
+                                    onSelect(idx)
+                                }
                             },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
@@ -419,16 +582,12 @@ fun FloatingGlassBottomBar(
     }
 }
 
-/**
- * 共享训练强度条（5 色渐变轨道 + 白色描边圆点）
- */
 @Composable
 fun WorkoutIntensityBar(
     score: Float,
     modifier: Modifier = Modifier
 ) {
     val isZh = LocalIsChinese.current
-    val p = LocalXtPalette.current
     val clamped = score.coerceIn(0.08f, 0.96f)
     val (label, dotColor) = when {
         clamped < 0.35f -> (if (isZh) "轻松" else "Light") to Color(0xFF30D158)
@@ -476,7 +635,6 @@ fun WorkoutIntensityBar(
     }
 }
 
-/** 迷你折线图（用于身体数据体重卡） */
 @Composable
 fun MiniSparkline(
     values: List<Double>,
@@ -504,7 +662,6 @@ fun MiniSparkline(
     }
 }
 
-/** 迷你柱状图（用于 7 天组数/PR/睡眠卡） */
 @Composable
 fun MiniBarSpark(
     values: List<Double>,

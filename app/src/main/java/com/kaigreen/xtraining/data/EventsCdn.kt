@@ -81,6 +81,27 @@ object EventsCdn {
         }.getOrNull()
     }
 
+    suspend fun fetchDouyinRank(): Pair<String, DouyinRankPayload>? {
+        val text = fetchText("/douyin-rank.json") ?: return null
+        val payload = runCatching {
+            json.decodeFromString(DouyinRankPayload.serializer(), text)
+        }.getOrNull() ?: return null
+        if (payload.items.isEmpty()) return null
+        return text to payload
+    }
+
+    /** 将封面或头像 URL 改写到当前最快线路（严格对齐 iOS EventsCDN.rewriteCoverURL） */
+    fun rewriteCoverURL(raw: String?): String? {
+        val s = raw?.trim() ?: return null
+        if (!s.startsWith("http")) return null
+        for (prefix in listOf("https://xtraining-events.vercel.app", "https://events.linshan.cloud")) {
+            if (s.startsWith(prefix)) {
+                return activeBase + s.removePrefix(prefix)
+            }
+        }
+        return s
+    }
+
     suspend fun fetchLiveStatus(): Map<String, LiveInfo> = withContext(Dispatchers.IO) {
         val urls = listOf(
             "https://api.linshan.cloud/api/live",

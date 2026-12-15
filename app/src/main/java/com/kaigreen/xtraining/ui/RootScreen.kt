@@ -14,10 +14,14 @@ import androidx.compose.ui.unit.dp
 import com.kaigreen.xtraining.data.AppSkin
 import com.kaigreen.xtraining.data.AppearanceMode
 import com.kaigreen.xtraining.data.BarcodeLookupResult
+import com.kaigreen.xtraining.data.HealthConnectionState
 import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.ui.diet.DietScreen
 import com.kaigreen.xtraining.ui.home.HomeScreen
-import com.kaigreen.xtraining.ui.log.LogScreen
+import com.kaigreen.xtraining.ui.home.ManualSleepBottomSheet
+import com.kaigreen.xtraining.ui.home.XiaomiStepGuideDialog
+import com.kaigreen.xtraining.ui.hot.HotScreen
+import com.kaigreen.xtraining.ui.log.LogWorkoutBottomSheet
 import com.kaigreen.xtraining.ui.me.CycleEditorModal
 import com.kaigreen.xtraining.ui.me.MeScreen
 import com.kaigreen.xtraining.ui.progress.ProgressScreen
@@ -26,7 +30,10 @@ import com.kaigreen.xtraining.ui.theme.*
 import kotlinx.coroutines.launch
 
 /**
- * 根容器：5 Tab HorizontalPager（首页 / 记录 / 进步 / 赛事 / 我）+ 可拖动液态玻璃浮动底栏
+ * 根容器（v1.1）：
+ * - 5 Tab HorizontalPager 顺序严格对齐 iOS RootView.swift：首页 / 赛事 / 热门 / 进步 / 我
+ * - 保留 1.0 液态玻璃可拖动浮动底栏（仅更新第 3 格为「热门」）
+ * - 训练记录改为 B2 底部弹出全屏面板（ModalBottomSheet），不再横向滑走页面
  */
 @Composable
 fun RootScreen(
@@ -34,15 +41,21 @@ fun RootScreen(
     chosenParts: List<String>,
     initialTab: Int = 0,
     enableLivePolling: Boolean = true,
+    enableAutoDialogs: Boolean = true,
     onTogglePart: (String) -> Unit,
     onSelectCycleDay: (Int) -> Unit,
     onToggleRest: () -> Unit,
     onFinishToday: () -> Unit,
-    onPrepareDraft: () -> Unit,
+    onOpenNewOrTodayLogSheet: () -> Unit,
     onEditWorkout: (Workout) -> Unit,
+    onDismissLogSheet: () -> Unit,
+    onSaveAndCloseLogSheet: () -> Unit,
+    onDeleteWorkout: (String) -> Unit,
+    onClearRestoredDraft: () -> Unit,
     onUpdateDraft: ((Workout) -> Workout) -> Unit,
-    onSaveDraft: () -> Unit,
     onSetExerciseUnit: (String, Boolean) -> Unit,
+    onSetPlateConfig: (String, PlateCfg?) -> Unit,
+    onSetExerciseTarget: (String, Double?) -> Unit,
     onTriggerAutoRest: (Exercise, Int, SetRow) -> Unit,
     onStartRest: (Int, String) -> Unit,
     onSelectRestPreset: (Int) -> Unit,
@@ -60,6 +73,7 @@ fun RootScreen(
     onToggleSupplement: (Supplement) -> Unit,
     onToggleFollowRace: (String) -> Unit,
     onRefreshLive: () -> Unit,
+    onRefreshDouyinRank: (Boolean) -> Unit,
     onUpdateNickname: (String) -> Unit,
     onSetGlobalLb: (Boolean) -> Unit,
     onSetPerExerciseUnit: (Boolean) -> Unit,
@@ -68,10 +82,17 @@ fun RootScreen(
     onSetCycle: (Cycle) -> Unit,
     onSetAutoRest: (Boolean) -> Unit,
     onSetReminder: (Boolean, Int, Int) -> Unit,
-    onConnectHealth: () -> Unit,
+    onTapHealthData: () -> Unit,
+    onSaveManualSleep: (String, Long, Long, Int, Int) -> Unit,
+    onDeleteManualSleep: (String) -> Unit,
+    onSaveManualRhr: (Int) -> Unit,
+    onMarkXiaomiStepTipShown: () -> Unit,
+    onOpenAppSettings: () -> Unit,
     onExportBackupFile: () -> Unit,
     onImportBackupFile: () -> Unit,
     onPasteBackupJson: (String) -> Unit,
+    onClearData: (Boolean, Boolean, Boolean, (ClearDataUndoSnapshot) -> Unit) -> Unit,
+    onRestoreClearedData: (ClearDataUndoSnapshot) -> Unit,
     onClearToast: () -> Unit
 ) {
     val isZh = LocalIsChinese.current
@@ -83,6 +104,8 @@ fun RootScreen(
     var dietInitialTab by remember { mutableIntStateOf(0) }
     var progressSubTab by remember { mutableIntStateOf(0) }
     var showCycleEditor by remember { mutableStateOf(false) }
+    var showManualSleepSheet by remember { mutableStateOf(false) }
+    var showXiaomiGuideDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.toastMessage) {
         val msg = state.toastMessage
@@ -92,12 +115,23 @@ fun RootScreen(
         }
     }
 
+    // 国行手机首次启用硬件计步时自动弹一次小米/红米自启动设置提示
+    LaunchedEffect(state.health.state, state.settings.xiaomiStepTipShown, enableAutoDialogs) {
+        if (enableAutoDialogs &&
+            state.health.state == HealthConnectionState.PHONE_SENSOR &&
+            !state.settings.xiaomiStepTipShown
+        ) {
+            showXiaomiGuideDialog = true
+        }
+    }
+
+    // B1 底栏 5 格严格对齐 iOS RootView.swift：首页 / 赛事 / 热门 / 进步 / 我
     val navItems = remember(isZh) {
         listOf(
             NavTabItem(0, if (isZh) "首页" else "Home", Icons.Rounded.Home),
-            NavTabItem(1, if (isZh) "记录" else "Log", Icons.Rounded.FitnessCenter),
-            NavTabItem(2, if (isZh) "进步" else "Progress", Icons.Rounded.ShowChart),
-            NavTabItem(3, if (isZh) "赛事" else "Races", Icons.Rounded.EmojiEvents),
+            NavTabItem(1, if (isZh) "赛事" else "Races", Icons.Rounded.EmojiEvents),
+            NavTabItem(2, if (isZh) "热门" else "Trending", Icons.Rounded.LocalFireDepartment),
+            NavTabItem(3, if (isZh) "进步" else "Progress", Icons.Rounded.ShowChart),
             NavTabItem(4, if (isZh) "我" else "Me", Icons.Rounded.Person)
         )
     }
@@ -129,15 +163,12 @@ fun RootScreen(
                         onTogglePart = onTogglePart,
                         onSelectCycleDay = onSelectCycleDay,
                         onToggleRest = onToggleRest,
-                        onStartOrContinue = {
-                            onPrepareDraft()
-                            scope.launch { pagerState.animateScrollToPage(1) }
-                        },
+                        onStartOrContinue = onOpenNewOrTodayLogSheet,
                         onFinishToday = onFinishToday,
                         onOpenCycleEditor = { showCycleEditor = true },
                         onOpenWeight = {
                             progressSubTab = 1
-                            scope.launch { pagerState.animateScrollToPage(2) }
+                            scope.launch { pagerState.animateScrollToPage(3) }
                         },
                         onOpenDiet = {
                             dietInitialTab = 0
@@ -149,61 +180,59 @@ fun RootScreen(
                         },
                         onOpenProgress = {
                             progressSubTab = 0
-                            scope.launch { pagerState.animateScrollToPage(2) }
+                            scope.launch { pagerState.animateScrollToPage(3) }
                         },
-                        onConnectHealth = onConnectHealth,
-                        onEditWorkout = { w ->
-                            onEditWorkout(w)
-                            scope.launch { pagerState.animateScrollToPage(1) }
-                        }
+                        onTapStepsCard = onTapHealthData,
+                        onTapSleepCard = { showManualSleepSheet = true },
+                        onEditWorkout = onEditWorkout
                     )
 
-                    1 -> LogScreen(
-                        state = state,
-                        onEnsureDraft = onPrepareDraft,
-                        onUpdateDraft = onUpdateDraft,
-                        onSaveDraft = onSaveDraft,
-                        onSetExerciseUnit = onSetExerciseUnit,
-                        onTriggerAutoRest = onTriggerAutoRest,
-                        onStartRest = onStartRest,
-                        onSelectRestPreset = onSelectRestPreset,
-                        onAdjustRest = onAdjustRest,
-                        onStopRest = onStopRest
-                    )
-
-                    2 -> ProgressScreen(
-                        state = state,
-                        initialSubTab = progressSubTab,
-                        onLogWeightKg = onLogWeightKg,
-                        onDeleteWeight = onDeleteWeight
-                    )
-
-                    3 -> RacesScreen(
+                    1 -> RacesScreen(
                         state = state,
                         onToggleFollow = onToggleFollowRace,
                         onRefreshLive = onRefreshLive,
                         enableLivePolling = enableLivePolling
                     )
 
+                    2 -> HotScreen(
+                        state = state,
+                        onRefresh = onRefreshDouyinRank
+                    )
+
+                    3 -> ProgressScreen(
+                        state = state,
+                        initialSubTab = progressSubTab,
+                        onEditWorkout = onEditWorkout,
+                        onSetExerciseTarget = onSetExerciseTarget,
+                        onLogWeightKg = onLogWeightKg,
+                        onDeleteWeight = onDeleteWeight
+                    )
+
                     4 -> MeScreen(
                         state = state,
                         onUpdateNickname = onUpdateNickname,
+                        onEditWorkout = onEditWorkout,
                         onSetGlobalLb = onSetGlobalLb,
                         onSetPerExerciseUnit = onSetPerExerciseUnit,
                         onSetAppearance = onSetAppearance,
                         onSetSkin = onSetSkin,
                         onOpenCycleEditor = { showCycleEditor = true },
                         onSetAutoRest = onSetAutoRest,
+                        onSetRestPreset = onSelectRestPreset,
                         onSetReminder = onSetReminder,
-                        onConnectHealth = onConnectHealth,
+                        onTapHealthData = onTapHealthData,
+                        onSaveManualRhr = onSaveManualRhr,
+                        onOpenXiaomiGuide = { showXiaomiGuideDialog = true },
                         onExportBackupFile = onExportBackupFile,
                         onImportBackupFile = onImportBackupFile,
-                        onPasteBackupJson = onPasteBackupJson
+                        onPasteBackupJson = onPasteBackupJson,
+                        onClearData = onClearData,
+                        onRestoreClearedData = onRestoreClearedData
                     )
                 }
             }
 
-            // 底部悬浮可拖动玻璃底栏
+            // 底部悬浮可拖动玻璃底栏（沿用 1.0 样式与交互）
             FloatingGlassBottomBar(
                 items = navItems,
                 selectedIndex = pagerState.currentPage,
@@ -221,11 +250,67 @@ fun RootScreen(
         }
     }
 
+    // B2 从底部弹出的全屏记录训练面板
+    if (state.showLogSheet) {
+        LogWorkoutBottomSheet(
+            state = state,
+            onDismiss = onDismissLogSheet,
+            onSaveAndClose = onSaveAndCloseLogSheet,
+            onDeleteWorkout = onDeleteWorkout,
+            onClearRestoredDraft = onClearRestoredDraft,
+            onUpdateDraft = onUpdateDraft,
+            onSetExerciseUnit = onSetExerciseUnit,
+            onSetPlateConfig = onSetPlateConfig,
+            onTriggerAutoRest = onTriggerAutoRest,
+            onStartRest = onStartRest,
+            onSelectRestPreset = onSelectRestPreset,
+            onAdjustRest = onAdjustRest,
+            onStopRest = onStopRest
+        )
+    }
+
+    // 分化周期设置面板
     if (showCycleEditor) {
         CycleEditorModal(
             cycle = state.settings.cycle,
             onDismiss = { showCycleEditor = false },
             onSave = onSetCycle
+        )
+    }
+
+    // 手动记录昨晚睡眠面板（归属醒来当天）
+    if (showManualSleepSheet) {
+        val todaySleep = state.health.sleep7Nights.firstOrNull { it.day == state.today && it.asleepMinutes > 0 }
+        ManualSleepBottomSheet(
+            day = state.today,
+            existing = todaySleep,
+            defaultBedMin = state.settings.plannedSleepBedMin,
+            defaultWakeMin = state.settings.plannedSleepWakeMin,
+            onDismiss = { showManualSleepSheet = false },
+            onSave = { startMs, endMs, bedMin, wakeMin ->
+                onSaveManualSleep(state.today, startMs, endMs, bedMin, wakeMin)
+            },
+            onDelete = {
+                onDeleteManualSleep(state.today)
+            }
+        )
+    }
+
+    // 小米/红米自启动与省电策略引导弹窗
+    if (showXiaomiGuideDialog) {
+        XiaomiStepGuideDialog(
+            onDismiss = {
+                showXiaomiGuideDialog = false
+                if (!state.settings.xiaomiStepTipShown) {
+                    onMarkXiaomiStepTipShown()
+                }
+            },
+            onOpenAppSettings = {
+                if (!state.settings.xiaomiStepTipShown) {
+                    onMarkXiaomiStepTipShown()
+                }
+                onOpenAppSettings()
+            }
         )
     }
 }

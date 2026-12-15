@@ -1,6 +1,14 @@
 package com.kaigreen.xtraining.data
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.os.Build
+import androidx.core.content.ContextCompat
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.HeartRateRecord
@@ -13,32 +21,39 @@ import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import com.kaigreen.xtraining.model.Day
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import kotlin.coroutines.resume
 import kotlin.math.max
 import kotlin.math.min
 
 enum class HealthConnectionState {
     NOT_AVAILABLE,
     NOT_GRANTED,
-    CONNECTED
+    CONNECTED,
+    PHONE_SENSOR
 }
 
 data class SleepNight(
     val day: String,
     val asleepSeconds: Long,
     val startEpochMs: Long?,
-    val endEpochMs: Long?
+    val endEpochMs: Long?,
+    val isManual: Boolean = false
 ) {
     val asleepMinutes: Int get() = ((asleepSeconds + 30) / 60).toInt()
 }
 
 data class HealthSnapshot(
     val state: HealthConnectionState = HealthConnectionState.NOT_AVAILABLE,
+    val stepSensorSupported: Boolean = true,
+    val stepPermissionGranted: Boolean = false,
     val todaySteps: Long? = null,
     val steps7Days: List<Pair<String, Long>> = emptyList(),
     val lastNightSleep: SleepNight? = null,
@@ -52,9 +67,6 @@ data class HealthSnapshot(
  * 睡眠区间归晚 + 并集去重纯函数算法（防手机+手表双计，1:1 对齐 iOS Health.swift）
  */
 object SleepMerger {
-    /**
-     * 对目标醒来日 [wakeDay] 的窗口 [前一天 18:00, 当天 18:00] 进行区间裁切与并集去重
-     */
     fun mergeForNight(
         wakeDay: String,
         rawIntervalsMs: List<Pair<Long, Long>>,
@@ -97,8 +109,83 @@ object SleepMerger {
 }
 
 /**
- * Android Health Connect 只读客户端封装
- * 没装 Health Connect、系统版本不支持、或用户拒绝权限时，全部安全返回 NOT_AVAILABLE / NOT_GRANTED，绝不闪退
+ * 健康数据合并优先级纯函数：
+ * 1. Health Connect CONNECTED → 照旧用 Health Connect；同天若有手动睡眠以手动为准
+ * 2. 否则 → 步数走手机计步器（PHONE_SENSOR），睡眠和静息心率走手动记录
+ */
+object HealthSnapshotMerger {
+    fun merge(
+        hcSnapshot: HealthSnapshot,
+        stepSensorSupported: Boolean,
+        stepPermissionGranted: Boolean,
+        stepSamples: List<StepSample>,
+        manualSleeps: List<ManualSleepEntity>,
+        manualRhrs: List<ManualRhrEntity>,
+        today: String = Day.today,
+        zone: ZoneId = ZoneId.systemDefault()
+    ): HealthSnapshot {
+        val manualSleepMap = manualSleeps.associate { row ->
+            val durSec = ((row.endEpochMs - row.startEpochMs) / 1000L).coerceAtLeast(0L)
+            row.day to SleepNight(
+                day = row.day,
+                asleepSeconds = durSec,
+                startEpochMs = row.startEpochMs,
+                endEpochMs = row.endEpochMs,
+                isManual = true
+            )
+        }
+
+        val days7 = (6 downTo 0).map { offset -> Day.add(today, -offset) }
+
+        if (hcSnapshot.state == HealthConnectionState.CONNECTED) {
+            val hcSleepMap = hcSnapshot.sleep7Nights.associateBy { it.day }
+            // 同一天若既有 Health Connect 又有手动睡眠，以手动为准
+            val mergedSleep7 = days7.map { d ->
+                manualSleepMap[d] ?: hcSleepMap[d] ?: SleepNight(d, 0L, null, null)
+            }
+            val latestManualRhr = manualRhrs.maxByOrNull { it.day }?.bpm?.toLong()
+            return hcSnapshot.copy(
+                stepSensorSupported = stepSensorSupported,
+                stepPermissionGranted = stepPermissionGranted,
+                sleep7Nights = mergedSleep7,
+                lastNightSleep = mergedSleep7.lastOrNull()?.takeIf { it.asleepSeconds > 0L },
+                restingHeartRateBpm = hcSnapshot.restingHeartRateBpm ?: latestManualRhr
+            )
+        }
+
+        // 国行/无 Health Connect 回退：手机计步器 + 手动睡眠/静息心率
+        val phoneSteps7 = if (stepSensorSupported && stepPermissionGranted) {
+            StepCounterMath.last7Days(stepSamples, today, zone)
+        } else emptyList()
+
+        val manualSleep7 = days7.map { d ->
+            manualSleepMap[d] ?: SleepNight(d, 0L, null, null)
+        }
+        val latestManualRhr = manualRhrs.maxByOrNull { it.day }?.bpm?.toLong()
+
+        val effectiveState = when {
+            stepSensorSupported && stepPermissionGranted -> HealthConnectionState.PHONE_SENSOR
+            hcSnapshot.state == HealthConnectionState.NOT_GRANTED -> HealthConnectionState.NOT_GRANTED
+            else -> HealthConnectionState.NOT_AVAILABLE
+        }
+
+        return HealthSnapshot(
+            state = effectiveState,
+            stepSensorSupported = stepSensorSupported,
+            stepPermissionGranted = stepPermissionGranted,
+            todaySteps = phoneSteps7.lastOrNull()?.second,
+            steps7Days = phoneSteps7,
+            lastNightSleep = manualSleep7.lastOrNull()?.takeIf { it.asleepSeconds > 0L },
+            sleep7Nights = manualSleep7,
+            latestHeartRateBpm = null,
+            restingHeartRateBpm = latestManualRhr,
+            latestWeightKg = null
+        )
+    }
+}
+
+/**
+ * Android Health Connect + 国行手机计步器硬件传感器封装
  */
 class HealthConnectRepo(private val context: Context) {
     val requiredPermissions: Set<String> = setOf(
@@ -113,7 +200,58 @@ class HealthConnectRepo(private val context: Context) {
         HealthConnectClient.getSdkStatus(context) == HealthConnectClient.SDK_AVAILABLE
     }.getOrDefault(false)
 
-    suspend fun loadSnapshot(): HealthSnapshot = withContext(Dispatchers.IO) {
+    fun isStepSensorSupported(): Boolean = runCatching {
+        val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        sm?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) != null
+    }.getOrDefault(false)
+
+    fun isActivityRecognitionGranted(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACTIVITY_RECOGNITION) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    /** 硬件低功耗单次读取 TYPE_STEP_COUNTER 当前累计步数 */
+    suspend fun readStepCounterOnce(timeoutMs: Long = 2500L): Float? = withContext(Dispatchers.Main) {
+        if (!isStepSensorSupported() || !isActivityRecognitionGranted()) return@withContext null
+        val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return@withContext null
+        val sensor = sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) ?: return@withContext null
+        withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                val listener = object : SensorEventListener {
+                    override fun onSensorChanged(event: SensorEvent?) {
+                        val value = event?.values?.firstOrNull()
+                        sm.unregisterListener(this)
+                        if (cont.isActive) cont.resume(value)
+                    }
+                    override fun onAccuracyChanged(s: Sensor?, accuracy: Int) = Unit
+                }
+                val registered = runCatching {
+                    sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_NORMAL)
+                }.getOrDefault(false)
+                if (!registered && cont.isActive) {
+                    cont.resume(null)
+                }
+                cont.invokeOnCancellation {
+                    runCatching { sm.unregisterListener(listener) }
+                }
+            }
+        }
+    }
+
+    suspend fun samplePhoneStepsAndStore(dao: XTrainingDao): Boolean = withContext(Dispatchers.IO) {
+        val counter = readStepCounterOnce() ?: return@withContext false
+        val now = System.currentTimeMillis()
+        dao.insertStepSample(StepSampleEntity(epochMs = now, counter = counter))
+        val cutoff60d = now - 60L * 86_400_000L
+        dao.pruneStepSamplesOlderThan(cutoff60d)
+        true
+    }
+
+    suspend fun loadHealthConnectRaw(): HealthSnapshot = withContext(Dispatchers.IO) {
         if (!isSdkAvailable()) {
             return@withContext HealthSnapshot(state = HealthConnectionState.NOT_AVAILABLE)
         }
@@ -128,7 +266,6 @@ class HealthConnectRepo(private val context: Context) {
         val zone = ZoneId.systemDefault()
         val todayDate = LocalDate.now(zone)
 
-        // 1. 步数（近 7 天，每天 cumulativeSum）
         val steps7 = mutableListOf<Pair<String, Long>>()
         if (HealthPermission.getReadPermission(StepsRecord::class) in granted) {
             for (offset in 6 downTo 0) {
@@ -148,7 +285,6 @@ class HealthConnectRepo(private val context: Context) {
             }
         }
 
-        // 2. 睡眠（近 7 晚，区间并集去重，排除 AWAKE / OUT_OF_BED）
         val sleep7 = mutableListOf<SleepNight>()
         if (HealthPermission.getReadPermission(SleepSessionRecord::class) in granted) {
             val queryStart = todayDate.minusDays(8).atStartOfDay(zone).toInstant()
@@ -183,7 +319,6 @@ class HealthConnectRepo(private val context: Context) {
             }
         }
 
-        // 3. 心率与静息心率
         val weekAgo = todayDate.minusDays(7).atStartOfDay(zone).toInstant()
         val now = Instant.now()
         val latestHr = if (HealthPermission.getReadPermission(HeartRateRecord::class) in granted) {
@@ -202,7 +337,6 @@ class HealthConnectRepo(private val context: Context) {
             }.getOrNull()
         } else null
 
-        // 4. 体重（仅读取参考，展示固定 kg）
         val latestWeight = if (HealthPermission.getReadPermission(WeightRecord::class) in granted) {
             runCatching {
                 val monthAgo = todayDate.minusDays(30).atStartOfDay(zone).toInstant()

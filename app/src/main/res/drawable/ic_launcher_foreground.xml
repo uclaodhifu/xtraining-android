@@ -3,8 +3,11 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- 与 iOS AppIcon icon-1024.png 精确对齐的实心几何 X 图标（完全处于 Adaptive Icon 66dp 安全区内） -->
+    <!-- iOS 12-14 最新 B2 斜体细 X 矢量前景（居中占画布约 60%，四周留足 Adaptive Icon 安全区） -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M33.54,27.21 L47.88,27.21 L54.0,39.55 L60.12,27.21 L74.46,27.21 L61.17,54.0 L74.46,80.79 L60.12,80.79 L54.0,68.45 L47.88,80.79 L33.54,80.79 L46.83,54.0 Z" />
+        android:pathData="M37.53,22.10 L47.53,22.10 L70.47,85.90 L60.47,85.90 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M76.40,22.10 L86.40,22.10 L31.67,85.90 L21.60,85.90 Z" />
 </vector>

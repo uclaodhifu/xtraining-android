@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import com.kaigreen.xtraining.model.Cycle
 import com.kaigreen.xtraining.model.DietGoal
+import com.kaigreen.xtraining.model.PlateCfg
 import com.kaigreen.xtraining.model.WU
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -46,11 +47,16 @@ data class UserSettings(
     val dietGoal: DietGoal = DietGoal(),
     val stepGoal: Int = 10000,
     val sleepGoalMin: Int = 480,
+    val plannedSleepBedMin: Int = 23 * 60 + 30,  // 23:30
+    val plannedSleepWakeMin: Int = 7 * 60 + 30,  // 07:30
     val restDays: Set<String> = emptySet(),
     val doneDays: Set<String> = emptySet(),
     val followedRaces: Set<String> = emptySet(),
     val customPartMap: Map<String, String> = emptyMap(),
-    val prPinned: String? = null
+    val prPinned: String? = null,
+    val plateConfigs: Map<String, PlateCfg> = emptyMap(),
+    val exerciseTargets: Map<String, Double> = emptyMap(),
+    val xiaomiStepTipShown: Boolean = false
 )
 
 class SettingsStore(private val context: Context) {
@@ -73,11 +79,16 @@ class SettingsStore(private val context: Context) {
         val DIET_GOAL = stringPreferencesKey("xt.dietGoal")
         val STEP_GOAL = intPreferencesKey("xt.stepGoal")
         val SLEEP_GOAL_MIN = intPreferencesKey("xt.sleepGoalMin")
+        val SLEEP_BED_MIN = intPreferencesKey("xt.sleepBed")
+        val SLEEP_WAKE_MIN = intPreferencesKey("xt.sleepWake")
         val REST_DAYS = stringSetPreferencesKey("xt.restDays")
         val DONE_DAYS = stringSetPreferencesKey("xt.doneDays")
         val FOLLOWED_RACES = stringSetPreferencesKey("xt.follow")
         val CUSTOM_PART_MAP = stringPreferencesKey("xt.partMap")
         val PR_PINNED = stringPreferencesKey("xt.prPinned")
+        val PLATE_CFG = stringPreferencesKey("xt.plateCfg")
+        val TARGETS = stringPreferencesKey("xt.targets")
+        val XIAOMI_TIP_SHOWN = booleanPreferencesKey("xt.xiaomiStepTipShown")
     }
 
     val settingsFlow: Flow<UserSettings> = context.settingsDataStore.data.map { p ->
@@ -101,6 +112,14 @@ class SettingsStore(private val context: Context) {
             runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
         } ?: emptyMap()
 
+        val plateCfgs = p[Keys.PLATE_CFG]?.let {
+            runCatching { json.decodeFromString<Map<String, PlateCfg>>(it) }.getOrNull()
+        } ?: emptyMap()
+
+        val targets = p[Keys.TARGETS]?.let {
+            runCatching { json.decodeFromString<Map<String, Double>>(it) }.getOrNull()
+        } ?: emptyMap()
+
         UserSettings(
             nickname = p[Keys.NICKNAME] ?: "",
             avatarUri = p[Keys.AVATAR_URI]?.takeIf { it.isNotBlank() },
@@ -119,11 +138,16 @@ class SettingsStore(private val context: Context) {
             dietGoal = dietGoal,
             stepGoal = (p[Keys.STEP_GOAL] ?: 10000).coerceIn(2000, 30000),
             sleepGoalMin = (p[Keys.SLEEP_GOAL_MIN] ?: 480).coerceIn(300, 600),
+            plannedSleepBedMin = (p[Keys.SLEEP_BED_MIN] ?: (23 * 60 + 30)).coerceIn(0, 1439),
+            plannedSleepWakeMin = (p[Keys.SLEEP_WAKE_MIN] ?: (7 * 60 + 30)).coerceIn(0, 1439),
             restDays = p[Keys.REST_DAYS] ?: emptySet(),
             doneDays = p[Keys.DONE_DAYS] ?: emptySet(),
             followedRaces = p[Keys.FOLLOWED_RACES] ?: emptySet(),
             customPartMap = partMap,
-            prPinned = p[Keys.PR_PINNED]?.takeIf { it.isNotBlank() }
+            prPinned = p[Keys.PR_PINNED]?.takeIf { it.isNotBlank() },
+            plateConfigs = plateCfgs,
+            exerciseTargets = targets,
+            xiaomiStepTipShown = p[Keys.XIAOMI_TIP_SHOWN] ?: false
         )
     }
 
@@ -197,6 +221,13 @@ class SettingsStore(private val context: Context) {
         context.settingsDataStore.edit { it[Keys.SLEEP_GOAL_MIN] = clamped }
     }
 
+    suspend fun setPlannedSleepWindow(bedMin: Int, wakeMin: Int) {
+        context.settingsDataStore.edit {
+            it[Keys.SLEEP_BED_MIN] = bedMin.coerceIn(0, 1439)
+            it[Keys.SLEEP_WAKE_MIN] = wakeMin.coerceIn(0, 1439)
+        }
+    }
+
     suspend fun toggleRestDay(day: String, isRest: Boolean) {
         context.settingsDataStore.edit { p ->
             val set = (p[Keys.REST_DAYS] ?: emptySet()).toMutableSet()
@@ -210,6 +241,13 @@ class SettingsStore(private val context: Context) {
             val set = (p[Keys.DONE_DAYS] ?: emptySet()).toMutableSet()
             if (isDone) set.add(day) else set.remove(day)
             p[Keys.DONE_DAYS] = set
+        }
+    }
+
+    suspend fun setRestAndDoneDays(restDays: Set<String>, doneDays: Set<String>) {
+        context.settingsDataStore.edit { p ->
+            p[Keys.REST_DAYS] = restDays
+            p[Keys.DONE_DAYS] = doneDays
         }
     }
 
@@ -229,5 +267,29 @@ class SettingsStore(private val context: Context) {
             map[exerciseName] = part
             p[Keys.CUSTOM_PART_MAP] = json.encodeToString(map)
         }
+    }
+
+    suspend fun setPlateConfig(exerciseName: String, cfg: PlateCfg?) {
+        context.settingsDataStore.edit { p ->
+            val map = p[Keys.PLATE_CFG]?.let {
+                runCatching { json.decodeFromString<Map<String, PlateCfg>>(it) }.getOrNull()
+            }?.toMutableMap() ?: mutableMapOf()
+            if (cfg == null) map.remove(exerciseName) else map[exerciseName] = cfg
+            p[Keys.PLATE_CFG] = json.encodeToString(map)
+        }
+    }
+
+    suspend fun setExerciseTarget(exerciseName: String, targetKg: Double?) {
+        context.settingsDataStore.edit { p ->
+            val map = p[Keys.TARGETS]?.let {
+                runCatching { json.decodeFromString<Map<String, Double>>(it) }.getOrNull()
+            }?.toMutableMap() ?: mutableMapOf()
+            if (targetKg == null || targetKg <= 0.0) map.remove(exerciseName) else map[exerciseName] = targetKg
+            p[Keys.TARGETS] = json.encodeToString(map)
+        }
+    }
+
+    suspend fun markXiaomiStepTipShown() {
+        context.settingsDataStore.edit { it[Keys.XIAOMI_TIP_SHOWN] = true }
     }
 }

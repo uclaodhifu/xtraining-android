@@ -3,10 +3,12 @@ package com.kaigreen.xtraining.ui.me
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -16,46 +18,76 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kaigreen.xtraining.data.AppSkin
 import com.kaigreen.xtraining.data.AppearanceMode
 import com.kaigreen.xtraining.data.HealthConnectionState
 import com.kaigreen.xtraining.model.*
+import com.kaigreen.xtraining.ui.ClearDataUndoSnapshot
 import com.kaigreen.xtraining.ui.UiState
 import com.kaigreen.xtraining.ui.theme.*
 import java.time.YearMonth
 import java.util.Locale
 
 /**
- * 「我」页：头像昵称、运动月历、单位（全局+单动作，体重固定 kg）、外观与主题色、
- * 训练周期、自动休息与周期提醒、Health Connect、导入/导出 iOS 兼容备份 JSON
+ * 「我」页（v1.1 Pixel M3）：
+ * - 头像昵称
+ * - C2 最近训练（最近 3 次，点开在 B2 底部面板编辑）
+ * - C2 可点击运动日历（点击有训练的日期打开编辑；同日多条先弹选择列表）
+ * - 重量单位（Pixel SegmentedButton + 单动作开关，身体体重固定 kg）
+ * - 外观与 6 套主题种子色
+ * - 训练周期、自动休息 + C6 默认休息时长（1分/1分30/2分/3分/5分）、周期提醒
+ * - 国行「健康数据」卡（Health Connect / 手机计步+手动记录 / 允许读步数）+ 静息心率手动输入（30-200）+ 小米/红米设置说明
+ * - iOS 兼容备份与恢复 + C9 清空数据（先提示导出备份 + 关面板前可一键撤销恢复）
  */
 @Composable
 fun MeScreen(
     state: UiState,
     onUpdateNickname: (String) -> Unit,
+    onEditWorkout: (Workout) -> Unit,
     onSetGlobalLb: (Boolean) -> Unit,
     onSetPerExerciseUnit: (Boolean) -> Unit,
     onSetAppearance: (AppearanceMode) -> Unit,
     onSetSkin: (AppSkin) -> Unit,
     onOpenCycleEditor: () -> Unit,
     onSetAutoRest: (Boolean) -> Unit,
+    onSetRestPreset: (Int) -> Unit,
     onSetReminder: (Boolean, Int, Int) -> Unit,
-    onConnectHealth: () -> Unit,
+    onTapHealthData: () -> Unit,
+    onSaveManualRhr: (Int) -> Unit,
+    onOpenXiaomiGuide: () -> Unit,
     onExportBackupFile: () -> Unit,
     onImportBackupFile: () -> Unit,
-    onPasteBackupJson: (String) -> Unit
+    onPasteBackupJson: (String) -> Unit,
+    onClearData: (Boolean, Boolean, Boolean, (ClearDataUndoSnapshot) -> Unit) -> Unit,
+    onRestoreClearedData: (ClearDataUndoSnapshot) -> Unit
 ) {
     val p = LocalXtPalette.current
+    val cs = MaterialTheme.colorScheme
     val isZh = LocalIsChinese.current
+    val view = LocalView.current
+
     var showNicknameDialog by remember { mutableStateOf(false) }
     var showPasteDialog by remember { mutableStateOf(false) }
+    var showRhrDialog by remember { mutableStateOf(false) }
+    var showClearDataSheet by remember { mutableStateOf(false) }
+    var dayPickerWorkouts by remember { mutableStateOf<Pair<String, List<Workout>>?>(null) }
     var currentMonth by remember { mutableStateOf(YearMonth.now()) }
+
+    val recent3Workouts = remember(state.workouts) {
+        state.workouts
+            .filter { it.exercises.isNotEmpty() }
+            .sortedWith(compareByDescending<Workout> { it.date }.thenByDescending { it.createdAt })
+            .take(3)
+    }
 
     Column(
         modifier = Modifier
@@ -68,7 +100,7 @@ fun MeScreen(
     ) {
         Text(
             text = if (isZh) "我" else "Me",
-            color = p.textPrimary,
+            color = cs.onBackground,
             fontSize = 32.sp,
             fontWeight = FontWeight.Bold
         )
@@ -84,13 +116,13 @@ fun MeScreen(
                     modifier = Modifier
                         .size(56.dp)
                         .clip(CircleShape)
-                        .background(XtColors.HeroXGradient),
+                        .background(cs.primary),
                     contentAlignment = Alignment.Center
                 ) {
                     val initials = state.settings.nickname.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "X"
                     Text(
                         text = initials,
-                        color = Color.White,
+                        color = cs.onPrimary,
                         fontSize = 24.sp,
                         fontWeight = FontWeight.Black,
                         fontStyle = if (state.settings.nickname.isBlank()) FontStyle.Italic else FontStyle.Normal
@@ -99,7 +131,7 @@ fun MeScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = state.settings.nickname.ifBlank { if (isZh) "点击设置昵称" else "Set Your Nickname" },
-                        color = p.textPrimary,
+                        color = cs.onSurface,
                         fontSize = 19.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -107,49 +139,141 @@ fun MeScreen(
                     Text(
                         text = if (isZh) "${state.workouts.size} 次训练 · 连续 ${state.streakDays} 天"
                         else "${state.workouts.size} workouts · ${state.streakDays}-day streak",
-                        color = p.textSecondary,
+                        color = cs.onSurfaceVariant,
                         fontSize = 13.sp,
                         style = TextStyle(fontFeatureSettings = "tnum")
                     )
                 }
-                Icon(Icons.Rounded.Edit, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Edit, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
             }
         }
 
-        // 2. 运动日历卡（周一为首日）
+        // 2. C2 最近训练（最近 3 次，点开直接编辑）
+        GlassCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isZh) "最近训练" else "Recent Workouts",
+                    color = cs.onSurface,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (recent3Workouts.isNotEmpty()) {
+                    Text(
+                        text = if (isZh) "点击可修改" else "Tap to edit",
+                        color = cs.onSurfaceVariant,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            if (recent3Workouts.isEmpty()) {
+                Text(
+                    text = if (isZh) "还没有训练记录，去首页开始第一次训练吧" else "No workouts yet. Start your first session from Home.",
+                    color = cs.onSurfaceVariant,
+                    fontSize = 14.sp
+                )
+            } else {
+                recent3Workouts.forEachIndexed { idx, w ->
+                    if (idx > 0) GlassDivider(modifier = Modifier.padding(vertical = 10.dp))
+                    val partsLabel = w.parts.ifEmpty {
+                        w.exercises.mapNotNull { Parts.of(it.name, state.settings.customPartMap) }.distinct()
+                    }.joinToString(" · ") { DataVocab.partLabel(it, isZh) }
+                        .ifBlank { if (isZh) "综合训练" else "Workout" }
+                    val setsCount = w.setCount(state.settings.customPartMap)
+                    val volDisp = WU.displayVolume(w.volume, state.settings.globalLb)
+                    val volUnit = if (state.settings.globalLb) "lb" else "kg"
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                Haptics.tap(view)
+                                onEditWorkout(w)
+                            }
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = partsLabel,
+                                color = cs.onSurface,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            val detail = if (setsCount > 0) {
+                                if (isZh) "${Day.shortLabel(w.date, true)} · $setsCount 组 · ${WU.fmtNum(volDisp)} $volUnit"
+                                else "${Day.shortLabel(w.date, false)} · $setsCount sets · ${WU.fmtNum(volDisp)} $volUnit"
+                            } else {
+                                val min = w.cardioMin(state.settings.customPartMap)
+                                if (isZh) "${Day.shortLabel(w.date, true)} · 有氧 ${WU.fmtNum(min)} 分钟"
+                                else "${Day.shortLabel(w.date, false)} · Cardio ${WU.fmtNum(min)} min"
+                            }
+                            Text(
+                                text = detail,
+                                color = cs.onSurfaceVariant,
+                                fontSize = 13.sp,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. C2 可点击运动日历（周一为首日）
         WorkoutCalendarCard(
             workouts = state.workouts,
             month = currentMonth,
             customPartMap = state.settings.customPartMap,
-            onPrevMonth = { currentMonth = currentMonth.minusMonths(1) },
+            onPrevMonth = {
+                Haptics.tap(view)
+                currentMonth = currentMonth.minusMonths(1)
+            },
             onNextMonth = {
-                if (currentMonth < YearMonth.now()) currentMonth = currentMonth.plusMonths(1)
+                if (currentMonth < YearMonth.now()) {
+                    Haptics.tap(view)
+                    currentMonth = currentMonth.plusMonths(1)
+                }
+            },
+            onSelectDay = { isoDay, dayWorkouts ->
+                Haptics.tap(view)
+                if (dayWorkouts.size == 1) {
+                    onEditWorkout(dayWorkouts.first())
+                } else if (dayWorkouts.size > 1) {
+                    dayPickerWorkouts = isoDay to dayWorkouts
+                }
             }
         )
 
-        // 3. 训练单位与身体体重说明
+        // 4. 训练单位与身体体重说明
         GlassCard {
             Text(
                 text = if (isZh) "重量单位" else "Weight Unit",
-                color = p.textPrimary,
+                color = cs.onSurface,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold
             )
             Spacer(Modifier.height(10.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GlassPillButton(
-                    text = "kg",
-                    selected = !state.settings.globalLb,
-                    onClick = { onSetGlobalLb(false) },
-                    modifier = Modifier.weight(1f)
-                )
-                GlassPillButton(
-                    text = "lb",
-                    selected = state.settings.globalLb,
-                    onClick = { onSetGlobalLb(true) },
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            PixelSegmentedRow(
+                options = listOf("kg", "lb"),
+                selectedIndex = if (state.settings.globalLb) 1 else 0,
+                onSelect = { idx -> onSetGlobalLb(idx == 1) }
+            )
             GlassDivider(modifier = Modifier.padding(vertical = 12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -159,47 +283,41 @@ fun MeScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = if (isZh) "每个动作单独选单位" else "Unit per Exercise",
-                        color = p.textPrimary,
+                        color = cs.onSurface,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium
                     )
                     Text(
                         text = if (isZh) "身体体重固定使用 kg，切磅只影响训练重量" else "Body weight stays in kg; lb only affects lifts",
-                        color = p.textSecondary,
+                        color = cs.onSurfaceVariant,
                         fontSize = 12.sp
                     )
                 }
                 Switch(
                     checked = state.settings.perExerciseUnit,
-                    onCheckedChange = onSetPerExerciseUnit
+                    onCheckedChange = {
+                        Haptics.tap(view)
+                        onSetPerExerciseUnit(it)
+                    }
                 )
             }
         }
 
-        // 4. 外观与 6 套主题配色
+        // 5. 外观与 6 套种子主题色
         GlassCard {
             Text(
                 text = if (isZh) "外观与主题色" else "Appearance & Theme",
-                color = p.textPrimary,
+                color = cs.onSurface,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold
             )
             Spacer(Modifier.height(10.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                val modes = listOf(
-                    AppearanceMode.SYSTEM to (if (isZh) "跟随系统" else "System"),
-                    AppearanceMode.LIGHT to (if (isZh) "白天" else "Light"),
-                    AppearanceMode.DARK to (if (isZh) "夜间" else "Dark")
-                )
-                modes.forEach { (m, label) ->
-                    GlassPillButton(
-                        text = label,
-                        selected = state.settings.appearance == m,
-                        onClick = { onSetAppearance(m) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
+            val modes = listOf(AppearanceMode.SYSTEM, AppearanceMode.LIGHT, AppearanceMode.DARK)
+            PixelSegmentedRow(
+                options = if (isZh) listOf("跟随系统", "白天", "夜间") else listOf("System", "Light", "Dark"),
+                selectedIndex = modes.indexOf(state.settings.appearance).coerceAtLeast(0),
+                onSelect = { idx -> onSetAppearance(modes[idx]) }
+            )
             Spacer(Modifier.height(14.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -210,16 +328,19 @@ fun MeScreen(
                     val dot = XtColors.accentFor(skin)
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.clickable { onSetSkin(skin) }
+                        modifier = Modifier.clickable {
+                            Haptics.tap(view)
+                            onSetSkin(skin)
+                        }
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(32.dp)
+                                .size(34.dp)
                                 .clip(CircleShape)
                                 .background(dot)
                                 .border(
                                     width = if (selected) 2.5.dp else 0.dp,
-                                    color = if (selected) p.textPrimary else Color.Transparent,
+                                    color = if (selected) cs.onSurface else Color.Transparent,
                                     shape = CircleShape
                                 ),
                             contentAlignment = Alignment.Center
@@ -231,15 +352,16 @@ fun MeScreen(
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = if (isZh) skin.zhName else skin.enName,
-                            color = if (selected) p.accent else p.textSecondary,
-                            fontSize = 12.sp
+                            color = if (selected) cs.primary else cs.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
                         )
                     }
                 }
             }
         }
 
-        // 5. 训练周期、自动休息与周期提醒
+        // 6. 训练周期、自动休息 + C6 默认休息时长（60/90/120/180/300 秒）、周期提醒
         GlassCard {
             SettingNavRow(
                 title = if (isZh) "训练周期" else "Training Cycle",
@@ -257,11 +379,49 @@ fun MeScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(if (isZh) "记完一组自动开始休息" else "Auto-Start Rest Timer", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    Text(if (isZh) "仅力量组触发，通知栏实时倒计时" else "Strength sets only, with ongoing notification", color = p.textSecondary, fontSize = 12.sp)
+                    Text(if (isZh) "记完一组自动开始休息" else "Auto-Start Rest Timer", color = cs.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(if (isZh) "仅力量组触发，通知栏实时倒计时" else "Strength sets only, with ongoing notification", color = cs.onSurfaceVariant, fontSize = 12.sp)
                 }
-                Switch(checked = state.settings.autoRest, onCheckedChange = onSetAutoRest)
+                Switch(
+                    checked = state.settings.autoRest,
+                    onCheckedChange = {
+                        Haptics.tap(view)
+                        onSetAutoRest(it)
+                    }
+                )
             }
+
+            // C6 默认休息时长（1分 / 1分30 / 2分 / 3分 / 5分）
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = if (isZh) "默认休息时长" else "Default Rest Duration",
+                color = cs.onSurfaceVariant,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Spacer(Modifier.height(6.dp))
+            val restOptions = listOf(
+                60 to (if (isZh) "1分" else "1m"),
+                90 to (if (isZh) "1分30" else "1:30"),
+                120 to (if (isZh) "2分" else "2m"),
+                180 to (if (isZh) "3分" else "3m"),
+                300 to (if (isZh) "5分" else "5m")
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                restOptions.forEach { (sec, label) ->
+                    PixelFilterChip(
+                        text = label,
+                        selected = state.settings.restPresetSec == sec,
+                        onClick = { onSetRestPreset(sec) }
+                    )
+                }
+            }
+
             GlassDivider(modifier = Modifier.padding(vertical = 10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -269,55 +429,109 @@ fun MeScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(if (isZh) "周期训练提醒" else "Cycle Workout Reminder", color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(if (isZh) "周期训练提醒" else "Cycle Workout Reminder", color = cs.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                     val timeTxt = String.format(Locale.US, "%02d:%02d", state.settings.reminderHour, state.settings.reminderMinute)
                     Text(
                         text = if (isZh) "每日 $timeTxt 提醒今日计划（休息日不打扰）" else "Daily at $timeTxt (skips rest days)",
-                        color = p.textSecondary,
+                        color = cs.onSurfaceVariant,
                         fontSize = 12.sp
                     )
                 }
                 Switch(
                     checked = state.settings.reminderEnabled,
-                    onCheckedChange = { onSetReminder(it, state.settings.reminderHour, state.settings.reminderMinute) }
+                    onCheckedChange = {
+                        Haptics.tap(view)
+                        onSetReminder(it, state.settings.reminderHour, state.settings.reminderMinute)
+                    }
                 )
             }
         }
 
-        // 6. Health Connect 健康数据连接
-        GlassCard(onClick = onConnectHealth) {
+        // 7. 国行「健康数据」卡 + 静息心率手动输入 + 小米/红米设置说明
+        GlassCard {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable {
+                        Haptics.tap(view)
+                        onTapHealthData()
+                    }
+                    .padding(vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Health Connect", color = p.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    val statusDesc = when (state.health.state) {
-                        HealthConnectionState.CONNECTED -> {
-                            val hrPart = state.health.restingHeartRateBpm?.let { " · RHR $it bpm" } ?: ""
-                            if (isZh) "已连接（步数 / 睡眠 / 心率）$hrPart" else "Connected (Steps / Sleep / HR)$hrPart"
-                        }
-                        HealthConnectionState.NOT_GRANTED -> if (isZh) "未授权，点此连接" else "Not connected. Tap to grant"
-                        HealthConnectionState.NOT_AVAILABLE -> if (isZh) "未连接（本机未安装 Health Connect）" else "Not installed on device"
+                    Text(
+                        text = if (isZh) "健康数据" else "Health Data",
+                        color = cs.onSurface,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    val statusDesc = when {
+                        state.health.state == HealthConnectionState.CONNECTED ->
+                            if (isZh) "已连接 Health Connect" else "Health Connect Connected"
+                        state.health.state == HealthConnectionState.PHONE_SENSOR ->
+                            if (isZh) "手机计步 + 手动记录" else "Phone Steps + Manual"
+                        !state.health.stepSensorSupported ->
+                            if (isZh) "本机不支持计步 · 可手动记录睡眠与心率" else "No step sensor · Manual sleep & RHR"
+                        else ->
+                            if (isZh) "点此允许读取步数" else "Tap to allow step reading"
                     }
-                    Text(statusDesc, color = p.textSecondary, fontSize = 13.sp)
+                    Text(statusDesc, color = cs.onSurfaceVariant, fontSize = 13.sp)
                 }
+                val isActive = state.health.state == HealthConnectionState.CONNECTED ||
+                    state.health.state == HealthConnectionState.PHONE_SENSOR
+                val badgeText = when {
+                    isActive -> if (isZh) "使用中" else "Active"
+                    !state.health.stepSensorSupported -> if (isZh) "手动" else "Manual"
+                    else -> if (isZh) "去开启" else "Enable"
+                }
+                val badgeColor = if (isActive) p.trendUp else cs.primary
                 Text(
-                    text = if (state.health.state == HealthConnectionState.CONNECTED) (if (isZh) "已连接" else "On")
-                    else (if (isZh) "未连接" else "Connect"),
-                    color = if (state.health.state == HealthConnectionState.CONNECTED) p.trendUp else p.accent,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold
+                    text = badgeText,
+                    color = badgeColor,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(badgeColor.copy(alpha = 0.14f))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
+
+            GlassDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+            // 静息心率手动输入行（30-200 bpm）
+            SettingNavRow(
+                title = if (isZh) "静息心率" else "Resting Heart Rate",
+                value = state.health.restingHeartRateBpm?.let { "$it bpm" }
+                    ?: (if (isZh) "点此记录" else "Tap to log"),
+                onClick = {
+                    Haptics.tap(view)
+                    showRhrDialog = true
+                }
+            )
+
+            GlassDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+            // 小米/红米手机后台步数提示（随时可再看）
+            SettingNavRow(
+                title = if (isZh) "小米/红米步数设置说明" else "Xiaomi / Redmi Step Guide",
+                value = "",
+                onClick = {
+                    Haptics.tap(view)
+                    onOpenXiaomiGuide()
+                }
+            )
         }
 
-        // 7. iOS 兼容备份导入导出
+        // 8. iOS 兼容备份导入导出 + C9 清空数据
         GlassCard {
             Text(
                 text = if (isZh) "备份与恢复（与 iOS 版互通）" else "Backup & Restore (iOS Compatible)",
-                color = p.textPrimary,
+                color = cs.onSurface,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -325,7 +539,7 @@ fun MeScreen(
             Text(
                 text = if (isZh) "支持直接导入 iPhone 版 XTraining 导出的 JSON 备份文件，按 ID 去重不覆盖已有记录"
                 else "Import JSON backups exported from iOS XTraining directly without overwriting existing entries",
-                color = p.textSecondary,
+                color = cs.onSurfaceVariant,
                 fontSize = 12.sp
             )
             Spacer(Modifier.height(12.dp))
@@ -346,9 +560,31 @@ fun MeScreen(
                 value = "",
                 onClick = { showPasteDialog = true }
             )
+            GlassDivider(modifier = Modifier.padding(vertical = 10.dp))
+            // C9 清空数据入口
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        Haptics.tap(view)
+                        showClearDataSheet = true
+                    }
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isZh) "清空数据" else "Clear Data",
+                    color = cs.error,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = cs.error.copy(alpha = 0.7f), modifier = Modifier.size(18.dp))
+            }
         }
     }
 
+    // 昵称弹窗
     if (showNicknameDialog) {
         var name by remember { mutableStateOf(state.settings.nickname) }
         AlertDialog(
@@ -363,7 +599,8 @@ fun MeScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                Button(onClick = {
+                    Haptics.success(view)
                     onUpdateNickname(name)
                     showNicknameDialog = false
                 }) { Text(if (isZh) "保存" else "Save") }
@@ -372,6 +609,91 @@ fun MeScreen(
         )
     }
 
+    // 静息心率手动输入弹窗（30-200 范围校验）
+    if (showRhrDialog) {
+        var bpmText by remember { mutableStateOf(state.health.restingHeartRateBpm?.toString() ?: "") }
+        val parsed = bpmText.trim().toIntOrNull()
+        val isInvalid = bpmText.isNotEmpty() && (parsed == null || parsed !in 30..200)
+        AlertDialog(
+            onDismissRequest = { showRhrDialog = false },
+            title = { Text(if (isZh) "记录静息心率" else "Log Resting Heart Rate") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (isZh) "请输入早起或安静状态下的心率（30–200 bpm），用于评估恢复状态。"
+                        else "Enter resting heart rate (30–200 bpm) to track recovery.",
+                        color = cs.onSurfaceVariant,
+                        fontSize = 13.sp
+                    )
+                    OutlinedTextField(
+                        value = bpmText,
+                        onValueChange = { bpmText = it.filter { ch -> ch.isDigit() }.take(3) },
+                        singleLine = true,
+                        isError = isInvalid,
+                        label = { Text("bpm") },
+                        placeholder = { Text("58") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        supportingText = if (isInvalid) {
+                            { Text(if (isZh) "请输入 30 到 200 之间的整数" else "Enter an integer between 30 and 200") }
+                        } else null
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = parsed != null && parsed in 30..200,
+                    onClick = {
+                        if (parsed != null && parsed in 30..200) {
+                            Haptics.success(view)
+                            onSaveManualRhr(parsed)
+                            showRhrDialog = false
+                        }
+                    }
+                ) { Text(if (isZh) "保存" else "Save") }
+            },
+            dismissButton = { TextButton(onClick = { showRhrDialog = false }) { Text(if (isZh) "取消" else "Cancel") } }
+        )
+    }
+
+    // 同日多条训练选择器（C2 日历点选多条时弹出）
+    dayPickerWorkouts?.let { (isoDay, list) ->
+        AlertDialog(
+            onDismissRequest = { dayPickerWorkouts = null },
+            title = { Text(if (isZh) "${Day.shortLabel(isoDay, true)} 的训练记录" else "Workouts on ${Day.shortLabel(isoDay, false)}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    list.forEach { w ->
+                        val partsStr = w.parts.ifEmpty {
+                            w.exercises.mapNotNull { Parts.of(it.name, state.settings.customPartMap) }.distinct()
+                        }.joinToString(" · ") { DataVocab.partLabel(it, isZh) }
+                            .ifBlank { if (isZh) "综合训练" else "Workout" }
+                        val setsCount = w.setCount(state.settings.customPartMap)
+                        GlassCard(
+                            cornerRadius = 16.dp,
+                            padding = 12.dp,
+                            surfaceColor = cs.surfaceContainerHigh,
+                            onClick = {
+                                dayPickerWorkouts = null
+                                onEditWorkout(w)
+                            }
+                        ) {
+                            Text(partsStr, color = cs.onSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (isZh) "$setsCount 组 · ${w.exercises.size} 个动作" else "$setsCount sets · ${w.exercises.size} exercises",
+                                color = cs.onSurfaceVariant,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { dayPickerWorkouts = null }) { Text(if (isZh) "取消" else "Cancel") }
+            }
+        )
+    }
+
+    // 粘贴备份 JSON 弹窗
     if (showPasteDialog) {
         var jsonText by remember { mutableStateOf("") }
         AlertDialog(
@@ -386,13 +708,217 @@ fun MeScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                Button(onClick = {
                     if (jsonText.isNotBlank()) onPasteBackupJson(jsonText)
                     showPasteDialog = false
                 }) { Text(if (isZh) "导入" else "Import") }
             },
             dismissButton = { TextButton(onClick = { showPasteDialog = false }) { Text(if (isZh) "取消" else "Cancel") } }
         )
+    }
+
+    // C9 清空数据底部面板（含导出备份提示 + 撤销恢复）
+    if (showClearDataSheet) {
+        ClearDataBottomSheet(
+            workoutCount = state.workouts.size,
+            weightCount = state.weights.size,
+            onDismiss = { showClearDataSheet = false },
+            onExportBackupFile = onExportBackupFile,
+            onClearData = onClearData,
+            onRestoreClearedData = onRestoreClearedData
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ClearDataBottomSheet(
+    workoutCount: Int,
+    weightCount: Int,
+    onDismiss: () -> Unit,
+    onExportBackupFile: () -> Unit,
+    onClearData: (Boolean, Boolean, Boolean, (ClearDataUndoSnapshot) -> Unit) -> Unit,
+    onRestoreClearedData: (ClearDataUndoSnapshot) -> Unit
+) {
+    val p = LocalXtPalette.current
+    val cs = MaterialTheme.colorScheme
+    val isZh = LocalIsChinese.current
+    val view = LocalView.current
+
+    var clearWorkouts by remember { mutableStateOf(true) }
+    var clearWeights by remember { mutableStateOf(false) }
+    var clearDays by remember { mutableStateOf(false) }
+    var showConfirm by remember { mutableStateOf(false) }
+    var undoSnapshot by remember { mutableStateOf<ClearDataUndoSnapshot?>(null) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = cs.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isZh) "清空数据" else "Clear Data",
+                    color = cs.onSurface,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                TextButton(onClick = onDismiss) {
+                    Text(if (undoSnapshot == null) (if (isZh) "取消" else "Cancel") else (if (isZh) "完成" else "Done"))
+                }
+            }
+
+            if (undoSnapshot != null) {
+                GlassCard(cornerRadius = 22.dp, padding = 16.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = p.trendUp, modifier = Modifier.size(22.dp))
+                        Text(
+                            text = if (isZh) "已清空所选记录" else "Selected data cleared",
+                            color = cs.onSurface,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    PixelTonalButton(
+                        text = if (isZh) "撤销，恢复记录" else "Undo & Restore Records",
+                        icon = Icons.Rounded.Undo,
+                        height = 46.dp,
+                        onClick = {
+                            Haptics.success(view)
+                            undoSnapshot?.let { onRestoreClearedData(it) }
+                            undoSnapshot = null
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Text(
+                    text = if (isZh) "关闭此面板后将无法撤销，请确认后再关闭。" else "You won't be able to undo after closing this sheet.",
+                    color = cs.onSurfaceVariant,
+                    fontSize = 12.sp
+                )
+            } else {
+                // 勾选要清空的数据类型
+                GlassCard(cornerRadius = 22.dp, padding = 12.dp) {
+                    ClearCheckboxRow(
+                        label = if (isZh) "训练记录 ($workoutCount)" else "Workouts ($workoutCount)",
+                        checked = clearWorkouts,
+                        onToggle = { clearWorkouts = it }
+                    )
+                    GlassDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    ClearCheckboxRow(
+                        label = if (isZh) "体重 ($weightCount)" else "Body Weight ($weightCount)",
+                        checked = clearWeights,
+                        onToggle = { clearWeights = it }
+                    )
+                    GlassDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    ClearCheckboxRow(
+                        label = if (isZh) "打卡与休息日" else "Check-Ins & Rest Days",
+                        checked = clearDays,
+                        onToggle = { clearDays = it }
+                    )
+                }
+
+                // 导出备份提示
+                GlassCard(cornerRadius = 22.dp, padding = 14.dp, surfaceColor = cs.secondaryContainer.copy(alpha = 0.55f)) {
+                    Text(
+                        text = if (isZh) "建议先导出备份，清空后也可随时重新导入。"
+                        else "Export a backup first (recommended). You can re-import anytime.",
+                        color = cs.onSecondaryContainer,
+                        fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    PixelOutlinedButton(
+                        text = if (isZh) "导出备份 JSON" else "Export Backup JSON",
+                        icon = Icons.Rounded.FileUpload,
+                        height = 42.dp,
+                        onClick = {
+                            Haptics.tap(view)
+                            onExportBackupFile()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        Haptics.warning(view)
+                        showConfirm = true
+                    },
+                    enabled = clearWorkouts || clearWeights || clearDays,
+                    colors = ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError),
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
+                    Text(if (isZh) "清空所选数据" else "Clear Selected Data", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                }
+
+                Text(
+                    text = if (isZh) "清空后在关闭此面板前可点「撤销，恢复记录」；关闭后将无法撤销。"
+                    else "After clearing, you can undo before closing this sheet. Once closed, it cannot be undone.",
+                    color = cs.onSurfaceVariant,
+                    fontSize = 12.sp
+                )
+            }
+        }
+    }
+
+    if (showConfirm) {
+        AlertDialog(
+            onDismissRequest = { showConfirm = false },
+            title = { Text(if (isZh) "确认清空所选数据？" else "Clear Selected Data?") },
+            text = {
+                Text(
+                    if (isZh) "所选数据将从本机移除（关闭清空面板前仍可撤销）。"
+                    else "Selected records will be removed from this device (undoable until you close this sheet)."
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError),
+                    onClick = {
+                        showConfirm = false
+                        Haptics.warning(view)
+                        onClearData(clearWorkouts, clearWeights, clearDays) { snap ->
+                            undoSnapshot = snap
+                        }
+                    }
+                ) { Text(if (isZh) "确认清空" else "Clear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirm = false }) { Text(if (isZh) "取消" else "Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ClearCheckboxRow(
+    label: String,
+    checked: Boolean,
+    onToggle: (Boolean) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onToggle(!checked) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, color = cs.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        Checkbox(checked = checked, onCheckedChange = onToggle)
     }
 }
 
@@ -402,13 +928,17 @@ private fun WorkoutCalendarCard(
     month: YearMonth,
     customPartMap: Map<String, String>,
     onPrevMonth: () -> Unit,
-    onNextMonth: () -> Unit
+    onNextMonth: () -> Unit,
+    onSelectDay: (String, List<Workout>) -> Unit
 ) {
-    val p = LocalXtPalette.current
+    val cs = MaterialTheme.colorScheme
     val isZh = LocalIsChinese.current
     val prefix = String.format(Locale.US, "%04d-%02d", month.year, month.monthValue)
     val monthWorkouts = remember(workouts, prefix) {
         workouts.filter { it.date.startsWith(prefix) && it.exercises.isNotEmpty() }
+    }
+    val workoutsByDay = remember(monthWorkouts) {
+        monthWorkouts.groupBy { it.date }
     }
     val trainedDays = remember(monthWorkouts) {
         monthWorkouts.mapNotNull { Day.parse(it.date)?.dayOfMonth }.toSet()
@@ -423,18 +953,25 @@ private fun WorkoutCalendarCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = if (isZh) "${month.year} 年 ${month.monthValue} 月" else "${month.month.name.take(3)} ${month.year}",
-                color = p.textPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Column {
+                Text(
+                    text = if (isZh) "${month.year} 年 ${month.monthValue} 月" else "${month.month.name.take(3)} ${month.year}",
+                    color = cs.onSurface,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (isZh) "点击高亮日期可编辑当天训练" else "Tap highlighted days to edit",
+                    color = cs.onSurfaceVariant,
+                    fontSize = 12.sp
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Rounded.ChevronLeft, contentDescription = null, tint = p.textPrimary, modifier = Modifier.size(24.dp).clickable(onClick = onPrevMonth))
+                Icon(Icons.Rounded.ChevronLeft, contentDescription = null, tint = cs.onSurface, modifier = Modifier.size(24.dp).clickable(onClick = onPrevMonth))
                 Icon(
                     Icons.Rounded.ChevronRight,
                     contentDescription = null,
-                    tint = if (canNext) p.textPrimary else p.textTertiary,
+                    tint = if (canNext) cs.onSurface else cs.onSurfaceVariant.copy(alpha = 0.4f),
                     modifier = Modifier.size(24.dp).clickable(enabled = canNext, onClick = onNextMonth)
                 )
             }
@@ -442,13 +979,12 @@ private fun WorkoutCalendarCard(
 
         Spacer(Modifier.height(10.dp))
 
-        // 星期头（周一到周日）
         val weekHeaders = if (isZh) listOf("一", "二", "三", "四", "五", "六", "日") else listOf("M", "T", "W", "T", "F", "S", "S")
         Row(modifier = Modifier.fillMaxWidth()) {
             weekHeaders.forEach { d ->
                 Text(
                     text = d,
-                    color = p.textSecondary,
+                    color = cs.onSurfaceVariant,
                     fontSize = 12.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.weight(1f)
@@ -457,7 +993,7 @@ private fun WorkoutCalendarCard(
         }
         Spacer(Modifier.height(6.dp))
 
-        val firstDayOffset = month.atDay(1).dayOfWeek.value - 1 // Monday = 0
+        val firstDayOffset = month.atDay(1).dayOfWeek.value - 1
         val daysInMonth = month.lengthOfMonth()
         val cells = List(firstDayOffset) { 0 } + (1..daysInMonth).toList()
         cells.chunked(7).forEach { week ->
@@ -467,6 +1003,8 @@ private fun WorkoutCalendarCard(
                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                         if (dayNum > 0) {
                             val cellDate = month.atDay(dayNum)
+                            val isoDay = Day.format(cellDate)
+                            val dayList = workoutsByDay[isoDay].orEmpty()
                             val isToday = cellDate == todayDate
                             val isTrained = dayNum in trainedDays
                             val isFuture = cellDate.isAfter(todayDate)
@@ -474,20 +1012,25 @@ private fun WorkoutCalendarCard(
                                 modifier = Modifier
                                     .size(32.dp)
                                     .clip(CircleShape)
-                                    .background(if (isTrained) p.accent else Color.Transparent)
+                                    .background(if (isTrained) cs.primary else Color.Transparent)
                                     .border(
                                         width = if (isToday) 1.5.dp else 0.dp,
-                                        color = if (isToday) p.accent else Color.Transparent,
+                                        color = if (isToday) cs.primary else Color.Transparent,
                                         shape = CircleShape
+                                    )
+                                    .then(
+                                        if (isTrained && dayList.isNotEmpty()) {
+                                            Modifier.clickable { onSelectDay(isoDay, dayList) }
+                                        } else Modifier
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = "$dayNum",
                                     color = when {
-                                        isTrained -> Color.White
-                                        isFuture -> p.textTertiary
-                                        else -> p.textPrimary
+                                        isTrained -> cs.onPrimary
+                                        isFuture -> cs.onSurfaceVariant.copy(alpha = 0.45f)
+                                        else -> cs.onSurface
                                     },
                                     fontSize = 13.sp,
                                     fontWeight = if (isTrained || isToday) FontWeight.Bold else FontWeight.Normal,
@@ -511,16 +1054,16 @@ private fun WorkoutCalendarCard(
 
 @Composable
 private fun CalendarStat(value: String, label: String) {
-    val p = LocalXtPalette.current
+    val cs = MaterialTheme.colorScheme
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, color = p.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold, style = TextStyle(fontFeatureSettings = "tnum"))
-        Text(label, color = p.textSecondary, fontSize = 12.sp)
+        Text(value, color = cs.onSurface, fontSize = 18.sp, fontWeight = FontWeight.Bold, style = TextStyle(fontFeatureSettings = "tnum"))
+        Text(label, color = cs.onSurfaceVariant, fontSize = 12.sp)
     }
 }
 
 @Composable
 private fun SettingNavRow(title: String, value: String, onClick: () -> Unit) {
-    val p = LocalXtPalette.current
+    val cs = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -529,12 +1072,12 @@ private fun SettingNavRow(title: String, value: String, onClick: () -> Unit) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(title, color = p.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        Text(title, color = cs.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             if (value.isNotEmpty()) {
-                Text(value, color = p.textSecondary, fontSize = 14.sp)
+                Text(value, color = cs.onSurfaceVariant, fontSize = 14.sp, style = TextStyle(fontFeatureSettings = "tnum"))
             }
-            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.textTertiary, modifier = Modifier.size(18.dp))
+            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -546,13 +1089,14 @@ fun CycleEditorModal(
     onDismiss: () -> Unit,
     onSave: (Cycle) -> Unit
 ) {
-    val p = LocalXtPalette.current
+    val cs = MaterialTheme.colorScheme
     val isZh = LocalIsChinese.current
+    val view = LocalView.current
     var enabled by remember { mutableStateOf(cycle.on) }
     var steps by remember { mutableStateOf(cycle.steps.ifEmpty { Cycle.defaultSteps }) }
     var todayIdx by remember { mutableIntStateOf(cycle.index().coerceIn(0, (steps.size - 1).coerceAtLeast(0))) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = p.card) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = cs.surfaceContainerLow) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -566,33 +1110,37 @@ fun CycleEditorModal(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(if (isZh) "分化周期设置" else "Training Cycle", color = p.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(if (isZh) "分化周期设置" else "Training Cycle", color = cs.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Switch(checked = enabled, onCheckedChange = { enabled = it })
             }
 
-            // 4 套预设模板
-            Text(if (isZh) "快捷模板" else "Templates", color = p.textSecondary, fontSize = 13.sp)
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(if (isZh) "快捷模板" else "Templates", color = cs.onSurfaceVariant, fontSize = 13.sp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Cycle.presets.forEach { preset ->
-                    GlassPillButton(
+                    PixelTonalButton(
                         text = if (isZh) preset.zhName else preset.enName.split(" ").first(),
+                        height = 36.dp,
                         onClick = {
+                            Haptics.tap(view)
                             enabled = true
                             steps = preset.steps
                             todayIdx = 0
-                        },
-                        modifier = Modifier.weight(1f)
+                        }
                     )
                 }
             }
 
-            // 每天分化配置
             steps.forEachIndexed { idx, dayParts ->
                 val isTodayStep = idx == todayIdx
                 GlassCard(
-                    cornerRadius = 18.dp,
+                    cornerRadius = 20.dp,
                     padding = 12.dp,
-                    surfaceColor = if (isTodayStep) p.accent.copy(alpha = 0.12f) else p.inputBg
+                    surfaceColor = if (isTodayStep) cs.primaryContainer.copy(alpha = 0.55f) else cs.surfaceContainer
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -601,23 +1149,26 @@ fun CycleEditorModal(
                     ) {
                         Text(
                             text = (if (isZh) "第 ${idx + 1} 天 · " else "Day ${idx + 1} · ") + Cycle.stepName(dayParts, isZh),
-                            color = if (isTodayStep) p.accent else p.textPrimary,
+                            color = if (isTodayStep) cs.primary else cs.onSurface,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = if (isTodayStep) (if (isZh) "今天" else "Today") else (if (isZh) "设为今天" else "Set Today"),
-                                color = p.accent,
+                                color = cs.primary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.clickable { todayIdx = idx }
+                                modifier = Modifier.clickable {
+                                    Haptics.tap(view)
+                                    todayIdx = idx
+                                }
                             )
                             if (steps.size > 1) {
                                 Icon(
                                     Icons.Rounded.Close,
                                     contentDescription = null,
-                                    tint = p.textTertiary,
+                                    tint = cs.onSurfaceVariant,
                                     modifier = Modifier.size(16.dp).clickable {
                                         val next = steps.filterIndexed { i, _ -> i != idx }
                                         steps = next
@@ -628,49 +1179,42 @@ fun CycleEditorModal(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Parts.all.take(4).forEach { part ->
-                            GlassPillButton(
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Parts.all.forEach { part ->
+                            PixelFilterChip(
                                 text = DataVocab.partLabel(part, isZh),
                                 selected = part in dayParts,
                                 onClick = {
                                     val updated = dayParts.toMutableList()
                                     if (part in updated) updated.remove(part) else updated.add(part)
                                     steps = steps.toMutableList().also { it[idx] = Parts.sortParts(updated) }
-                                },
-                                modifier = Modifier.weight(1f)
+                                }
                             )
                         }
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Parts.all.drop(4).forEach { part ->
-                            GlassPillButton(
-                                text = DataVocab.partLabel(part, isZh),
-                                selected = part in dayParts,
-                                onClick = {
-                                    val updated = dayParts.toMutableList()
-                                    if (part in updated) updated.remove(part) else updated.add(part)
-                                    steps = steps.toMutableList().also { it[idx] = Parts.sortParts(updated) }
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Spacer(Modifier.weight(1f))
                     }
                 }
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GlassPillButton(
+                PixelTonalButton(
                     text = if (isZh) "+ 加一天" else "+ Add Day",
-                    onClick = { steps = steps + listOf(emptyList()) },
+                    height = 46.dp,
+                    onClick = {
+                        Haptics.tap(view)
+                        steps = steps + listOf(emptyList())
+                    },
                     modifier = Modifier.weight(1f)
                 )
                 AccentCapsuleButton(
                     text = if (isZh) "保存周期" else "Save Cycle",
-                    height = 44.dp,
+                    height = 46.dp,
                     onClick = {
+                        Haptics.success(view)
                         onSave(Cycle(on = enabled, steps = steps, start = Cycle.startFor(todayIdx)))
                         onDismiss()
                     },

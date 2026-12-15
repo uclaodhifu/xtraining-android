@@ -8,12 +8,24 @@ import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.service.CycleReminderWorker
 import com.kaigreen.xtraining.service.RestTimerService
 import com.kaigreen.xtraining.service.RestTimerState
+import com.kaigreen.xtraining.service.StepSampleWorker
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.ceil
 import kotlin.math.max
+
+/** 清空数据后在弹窗关闭前可供一键撤销的快照（C9） */
+data class ClearDataUndoSnapshot(
+    val workouts: List<Workout>,
+    val weights: List<WeightRow>,
+    val restDays: Set<String>,
+    val doneDays: Set<String>
+)
 
 data class UiState(
     val workouts: List<Workout> = emptyList(),
@@ -28,13 +40,21 @@ data class UiState(
     val events: List<RaceEvent> = BuiltinSeedData.fallbackEvents,
     val liveStatus: Map<String, LiveInfo> = emptyMap(),
     val science: ScienceDoc = BuiltinSeedData.fallbackScience,
+    val douyinRank: DouyinRankPayload = defaultDouyinRankPayload(),
+    val douyinRankRefreshing: Boolean = false,
     val restTimer: RestTimerState = RestTimerState(),
     val pickedParts: List<String>? = null,
+    val hasDraft: Boolean = false,
     val activeDraft: Workout? = null,
+    val editingExistingOriginal: Workout? = null,
+    val draftRestoredBanner: Boolean = false,
+    val showLogSheet: Boolean = false,
     val autoRestBanner: String? = null,
     val toastMessage: String? = null
 ) {
     val today: String get() = Day.today
+
+    val isEditingExisting: Boolean get() = editingExistingOriginal != null
 
     val todaysWorkouts: List<Workout>
         get() = workouts.filter { it.date == today && it.exercises.isNotEmpty() }
@@ -105,18 +125,10 @@ data class UiState(
             .maxOrNull()
     }
 
-    fun lastSetOf(exerciseName: String): SetRow? {
-        return workouts
-            .flatMap { it.exercises }
-            .firstOrNull { it.name == exerciseName && it.sets.isNotEmpty() }
-            ?.sets?.lastOrNull()
-    }
-
     fun isLbFor(exerciseName: String): Boolean =
         WU.isLbForExercise(exerciseName, settings.globalLb, settings.perExerciseUnit, settings.exerciseUnits)
 
     fun topPR(): Triple<String, Double, String>? {
-        // 遍历全历史非有氧有效组，返回 (动作名, 最佳重量kg, 日期)
         val bestByEx = mutableMapOf<String, Pair<Double, String>>()
         for (w in workouts.sortedBy { it.date }) {
             for (ex in w.exercises) {
@@ -136,25 +148,45 @@ data class UiState(
             .firstOrNull()
             ?.let { Triple(it.key, it.value.first, it.value.second) }
     }
+
+    companion object {
+        private val rankJson = Json { ignoreUnknownKeys = true; isLenient = true }
+        fun defaultDouyinRankPayload(): DouyinRankPayload =
+            runCatching { rankJson.decodeFromString(DouyinRankPayload.serializer(), DouyinRankLogic.defaultDouyinRankJSON) }
+                .getOrDefault(DouyinRankPayload())
+    }
 }
 
 class XTrainingViewModel(application: Application) : AndroidViewModel(application) {
     private val db = AppDatabase.get(application)
     private val dao = db.dao()
     private val settingsStore = SettingsStore(application)
+    private val draftStore = EntryDraftStore.create(application)
     val healthRepo = HealthConnectRepo(application)
+
+    private val rankCachePrefs = application.getSharedPreferences("xt_douyin_rank_cache", Application.MODE_PRIVATE)
+    private val rankJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
     private val _builtinFoods = MutableStateFlow(BuiltinSeedData.builtinFoods)
     private val _events = MutableStateFlow(BuiltinSeedData.fallbackEvents)
     private val _liveStatus = MutableStateFlow<Map<String, LiveInfo>>(emptyMap())
     private val _science = MutableStateFlow(BuiltinSeedData.fallbackScience)
-    private val _health = MutableStateFlow(HealthSnapshot())
+    private val _douyinRank = MutableStateFlow(loadInitialDouyinRank())
+    private val _douyinRankRefreshing = MutableStateFlow(false)
+    private var lastDouyinRefreshMs: Long = 0L
+
+    private val _hcRaw = MutableStateFlow(HealthSnapshot())
     private val _pickedParts = MutableStateFlow<List<String>?>(null)
+    private val _hasDraft = MutableStateFlow(draftStore.hasDraft())
     private val _activeDraft = MutableStateFlow<Workout?>(null)
+    private val _editingOriginal = MutableStateFlow<Workout?>(null)
+    private val _draftRestoredBanner = MutableStateFlow(false)
+    private val _showLogSheet = MutableStateFlow(false)
     private val _autoRestBanner = MutableStateFlow<String?>(null)
     private val _toastMessage = MutableStateFlow<String?>(null)
 
     private val autoRestFired = mutableSetOf<String>()
+    private var draftSaveJob: Job? = null
 
     private val dbCombined = combine(
         dao.observeWorkouts().mapWorkouts(),
@@ -166,56 +198,80 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         DbBundle(workouts, weights, foods, meals, supps)
     }
 
+    private val healthCombined: Flow<HealthSnapshot> = combine(
+        _hcRaw,
+        dao.observeStepSamples(),
+        dao.observeManualSleeps(),
+        dao.observeManualRhr()
+    ) { hc, samples, sleeps, rhrs ->
+        HealthSnapshotMerger.merge(
+            hcSnapshot = hc,
+            stepSensorSupported = healthRepo.isStepSensorSupported(),
+            stepPermissionGranted = healthRepo.isActivityRecognitionGranted(),
+            stepSamples = samples.map { StepSample(it.epochMs, it.counter) },
+            manualSleeps = sleeps,
+            manualRhrs = rhrs
+        )
+    }
+
     private val remoteCombined = combine(
         _builtinFoods,
         _events,
         _liveStatus,
         _science,
-        _health
-    ) { bFoods, events, live, science, health ->
-        RemoteBundle(bFoods, events, live, science, health)
+        combine(_douyinRank, _douyinRankRefreshing) { r, f -> r to f }
+    ) { bFoods, events, live, science, rankPair ->
+        RemoteBundle(bFoods, events, live, science, rankPair.first, rankPair.second)
     }
 
-    private val uiOverlay = combine(
+    private val logSheetOverlay = combine(
         _pickedParts,
+        _hasDraft,
         _activeDraft,
-        _autoRestBanner,
-        _toastMessage,
-        RestTimerService.state
-    ) { picked, draft, banner, toast, rest ->
-        OverlayBundle(picked, draft, banner, toast, rest)
+        _editingOriginal,
+        combine(_draftRestoredBanner, _showLogSheet, _autoRestBanner, _toastMessage, RestTimerService.state) { restB, show, autoR, toast, timer ->
+            SubOverlay(restB, show, autoR, toast, timer)
+        }
+    ) { picked, hasD, draft, orig, sub ->
+        OverlayBundle(picked, hasD, draft, orig, sub.restored, sub.showSheet, sub.autoBanner, sub.toast, sub.timer)
     }
 
     val uiState: StateFlow<UiState> = combine(
         dbCombined,
         dao.observeIntakeLogs().mapIntakeLogs(),
         settingsStore.settingsFlow,
-        remoteCombined,
-        uiOverlay
-    ) { dbB, logs, settings, remB, ov ->
+        combine(healthCombined, remoteCombined) { h, r -> h to r },
+        logSheetOverlay
+    ) { dbB, logs, settings, hr, ov ->
         UiState(
             workouts = dbB.workouts,
             weights = dbB.weights,
             foods = dbB.foods,
-            builtinFoods = remB.builtinFoods,
+            builtinFoods = hr.second.builtinFoods,
             mealEntries = dbB.meals,
             supplements = dbB.supplements,
             intakeLogs = logs,
             settings = settings,
-            health = remB.health,
-            events = remB.events,
-            liveStatus = remB.live,
-            science = remB.science,
+            health = hr.first,
+            events = hr.second.events,
+            liveStatus = hr.second.live,
+            science = hr.second.science,
+            douyinRank = hr.second.douyinRank,
+            douyinRankRefreshing = hr.second.douyinRefreshing,
             restTimer = ov.rest,
             pickedParts = ov.picked,
+            hasDraft = ov.hasDraft,
             activeDraft = ov.draft,
+            editingExistingOriginal = ov.editingOriginal,
+            draftRestoredBanner = ov.draftRestoredBanner,
+            showLogSheet = ov.showLogSheet,
             autoRestBanner = ov.banner,
             toastMessage = ov.toast
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UiState())
 
     init {
-        refreshHealth()
+        refreshHealthAndSampleSteps()
         refreshRemoteFeeds()
     }
 
@@ -232,53 +288,113 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         val events: List<RaceEvent>,
         val live: Map<String, LiveInfo>,
         val science: ScienceDoc,
-        val health: HealthSnapshot
+        val douyinRank: DouyinRankPayload,
+        val douyinRefreshing: Boolean
+    )
+
+    private data class SubOverlay(
+        val restored: Boolean,
+        val showSheet: Boolean,
+        val autoBanner: String?,
+        val toast: String?,
+        val timer: RestTimerState
     )
 
     private data class OverlayBundle(
         val picked: List<String>?,
+        val hasDraft: Boolean,
         val draft: Workout?,
+        val editingOriginal: Workout?,
+        val draftRestoredBanner: Boolean,
+        val showLogSheet: Boolean,
         val banner: String?,
         val toast: String?,
         val rest: RestTimerState
     )
 
-    fun refreshHealth() {
+    private fun loadInitialDouyinRank(): DouyinRankPayload {
+        val cached = rankCachePrefs.getString("json", null)
+        if (!cached.isNullOrBlank()) {
+            runCatching { rankJson.decodeFromString(DouyinRankPayload.serializer(), cached) }
+                .getOrNull()
+                ?.takeIf { it.items.isNotEmpty() }
+                ?.let { return it }
+        }
+        return UiState.defaultDouyinRankPayload()
+    }
+
+    // ---- Health Connect + Phone Step Counter + Manual Sleep & RHR ----
+
+    fun refreshHealthAndSampleSteps() {
         viewModelScope.launch {
-            _health.value = healthRepo.loadSnapshot()
+            val hc = healthRepo.loadHealthConnectRaw()
+            _hcRaw.value = hc
+            if (hc.state != HealthConnectionState.CONNECTED &&
+                healthRepo.isStepSensorSupported() &&
+                healthRepo.isActivityRecognitionGranted()
+            ) {
+                StepSampleWorker.ensureScheduled(getApplication())
+                healthRepo.samplePhoneStepsAndStore(dao)
+            }
         }
     }
 
+    fun saveManualSleep(day: String, startEpochMs: Long, endEpochMs: Long, bedMin: Int, wakeMin: Int) {
+        viewModelScope.launch {
+            dao.upsertManualSleep(ManualSleepEntity(day = day, startEpochMs = startEpochMs, endEpochMs = endEpochMs))
+            settingsStore.setPlannedSleepWindow(bedMin, wakeMin)
+        }
+    }
+
+    fun deleteManualSleep(day: String) {
+        viewModelScope.launch { dao.deleteManualSleep(day) }
+    }
+
+    fun saveManualRhr(bpm: Int, day: String = Day.today) {
+        if (bpm !in 30..200) return
+        viewModelScope.launch { dao.upsertManualRhr(ManualRhrEntity(day = day, bpm = bpm)) }
+    }
+
+    fun markXiaomiStepTipShown() {
+        viewModelScope.launch { settingsStore.markXiaomiStepTipShown() }
+    }
+
+    // ---- Remote Feeds & Douyin Rank (10 min throttle) ----
+
     fun refreshRemoteFeeds() {
         viewModelScope.launch {
-            launch {
-                EventsCdn.fetchEvents()?.events?.takeIf { it.isNotEmpty() }?.let { _events.value = it }
-            }
-            launch {
-                _liveStatus.value = EventsCdn.fetchLiveStatus()
-            }
-            launch {
-                EventsCdn.fetchScience()?.let { _science.value = it }
-            }
-            launch {
-                EventsCdn.fetchBuiltinFoods()?.takeIf { it.isNotEmpty() }?.let { _builtinFoods.value = it }
+            launch { EventsCdn.fetchEvents()?.events?.takeIf { it.isNotEmpty() }?.let { _events.value = it } }
+            launch { _liveStatus.value = EventsCdn.fetchLiveStatus() }
+            launch { EventsCdn.fetchScience()?.let { _science.value = it } }
+            launch { EventsCdn.fetchBuiltinFoods()?.takeIf { it.isNotEmpty() }?.let { _builtinFoods.value = it } }
+            launch { refreshDouyinRank(force = false) }
+        }
+    }
+
+    fun refreshDouyinRank(force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && lastDouyinRefreshMs > 0 && now - lastDouyinRefreshMs < 600_000L) return
+        viewModelScope.launch {
+            _douyinRankRefreshing.value = true
+            try {
+                val fetched = EventsCdn.fetchDouyinRank()
+                if (fetched != null) {
+                    lastDouyinRefreshMs = System.currentTimeMillis()
+                    _douyinRank.value = fetched.second
+                    rankCachePrefs.edit().putString("json", fetched.first).apply()
+                }
+            } finally {
+                _douyinRankRefreshing.value = false
             }
         }
     }
 
     fun refreshLiveStatus() {
-        viewModelScope.launch {
-            _liveStatus.value = EventsCdn.fetchLiveStatus()
-        }
+        viewModelScope.launch { _liveStatus.value = EventsCdn.fetchLiveStatus() }
     }
 
-    fun clearToast() {
-        _toastMessage.value = null
-    }
-
-    fun showToast(msg: String) {
-        _toastMessage.value = msg
-    }
+    fun clearToast() { _toastMessage.value = null }
+    fun showToast(msg: String) { _toastMessage.value = msg }
 
     // ---- Home & Cycle ----
 
@@ -307,9 +423,7 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setTodayDone(done: Boolean) {
-        viewModelScope.launch {
-            settingsStore.setDoneDay(Day.today, done)
-        }
+        viewModelScope.launch { settingsStore.setDoneDay(Day.today, done) }
     }
 
     fun resolvedChosenParts(st: UiState): List<String> {
@@ -321,53 +435,182 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         return if (todayParts.isNotEmpty()) Parts.sortParts(todayParts) else emptyList()
     }
 
-    // ---- Workout Logging & AutoRest ----
+    // ---- Bottom Sheet Workout Logging + Auto Draft (C1) + Edit Existing (C2) ----
 
-    fun prepareDraftForToday(initialParts: List<String>? = null) {
+    fun openNewOrTodayWorkoutSheet(initialParts: List<String>? = null) {
         val st = uiState.value
+        // 1. 优先恢复今天未保存的草稿（C1）
+        val persistedDraft = draftStore.load(st.today)
+        if (persistedDraft != null) {
+            seedAutoRestFired(persistedDraft, st.settings.customPartMap)
+            _editingOriginal.value = null
+            _activeDraft.value = persistedDraft
+            _draftRestoredBanner.value = true
+            _hasDraft.value = true
+            _showLogSheet.value = true
+            return
+        }
+
+        // 2. 若今日已有保存过的训练，打开编辑
         val existingToday = st.todaysWorkouts.firstOrNull()
-        val draft = if (existingToday != null) {
-            existingToday
-        } else {
-            val parts = initialParts ?: resolvedChosenParts(st)
-            Workout(
-                id = UUID.randomUUID().toString(),
-                date = st.today,
-                parts = Parts.sortParts(parts),
-                exercises = emptyList(),
-                createdAt = System.currentTimeMillis().toDouble()
-            )
+        if (existingToday != null) {
+            openExistingWorkoutSheet(existingToday)
+            return
         }
+
+        // 3. 新建今日训练
+        val parts = initialParts ?: resolvedChosenParts(st)
+        val fresh = Workout(
+            id = UUID.randomUUID().toString(),
+            date = st.today,
+            parts = Parts.sortParts(parts),
+            exercises = emptyList(),
+            createdAt = System.currentTimeMillis().toDouble()
+        )
         autoRestFired.clear()
-        draft.exercises.forEach { ex ->
-            if (!ex.isCardio(st.settings.customPartMap)) {
-                ex.sets.forEach { s ->
-                    if (s.r.trim().isNotEmpty()) autoRestFired.add(s.localId)
-                }
-            }
-        }
-        _activeDraft.value = draft
+        _editingOriginal.value = null
+        _activeDraft.value = fresh
+        _draftRestoredBanner.value = false
+        _showLogSheet.value = true
     }
 
-    fun editWorkout(workout: Workout) {
+    fun openExistingWorkoutSheet(workout: Workout) {
+        seedAutoRestFired(workout, uiState.value.settings.customPartMap)
+        _editingOriginal.value = workout
+        _activeDraft.value = workout
+        _draftRestoredBanner.value = false
+        _showLogSheet.value = true
+    }
+
+    private fun seedAutoRestFired(w: Workout, customPartMap: Map<String, String>) {
         autoRestFired.clear()
-        val map = uiState.value.settings.customPartMap
-        workout.exercises.forEach { ex ->
-            if (!ex.isCardio(map)) {
+        w.exercises.forEach { ex ->
+            if (!ex.isCardio(customPartMap)) {
                 ex.sets.forEach { s ->
                     if (s.r.trim().isNotEmpty()) autoRestFired.add(s.localId)
                 }
             }
         }
-        _activeDraft.value = workout
     }
 
     fun updateDraft(transform: (Workout) -> Workout) {
-        val cur = _activeDraft.value ?: run {
-            prepareDraftForToday()
-            _activeDraft.value!!
+        val cur = _activeDraft.value ?: return
+        val next = transform(cur)
+        _activeDraft.value = next
+        // 新训练改动防抖 600ms 自动原子写盘（C1）
+        if (_editingOriginal.value == null) {
+            scheduleDraftAutoSave(next)
         }
-        _activeDraft.value = transform(cur)
+    }
+
+    private fun scheduleDraftAutoSave(w: Workout) {
+        draftSaveJob?.cancel()
+        draftSaveJob = viewModelScope.launch {
+            delay(600L)
+            draftStore.save(w)
+            _hasDraft.value = draftStore.hasDraft()
+        }
+    }
+
+    /** App 切后台（ON_STOP）时立即原子写入草稿，不等 600ms 防抖 */
+    fun flushDraftImmediately() {
+        draftSaveJob?.cancel()
+        val cur = _activeDraft.value ?: return
+        if (_editingOriginal.value == null) {
+            draftStore.save(cur)
+            _hasDraft.value = draftStore.hasDraft()
+        }
+    }
+
+    fun clearRestoredDraft() {
+        draftSaveJob?.cancel()
+        draftStore.clear()
+        _hasDraft.value = false
+        _draftRestoredBanner.value = false
+        val st = uiState.value
+        _activeDraft.value = Workout(
+            id = UUID.randomUUID().toString(),
+            date = st.today,
+            parts = Parts.sortParts(resolvedChosenParts(st)),
+            exercises = emptyList(),
+            createdAt = System.currentTimeMillis().toDouble()
+        )
+    }
+
+    /** 点「取消」（新训练）保留草稿直接关面板；点「关闭」（编辑旧训练）若有改动自动保存 */
+    fun dismissLogSheet() {
+        val cur = _activeDraft.value
+        val orig = _editingOriginal.value
+        if (orig != null && cur != null) {
+            if (cur != orig) {
+                commitWorkoutInternal(cur, clearDraft = false, showToastMsg = false)
+            }
+        } else if (cur != null) {
+            flushDraftImmediately()
+        }
+        _showLogSheet.value = false
+    }
+
+    fun saveAndCloseLogSheet() {
+        val cur = _activeDraft.value ?: run {
+            _showLogSheet.value = false
+            return
+        }
+        commitWorkoutInternal(cur, clearDraft = _editingOriginal.value == null, showToastMsg = true)
+        _showLogSheet.value = false
+    }
+
+    private fun commitWorkoutInternal(draft: Workout, clearDraft: Boolean, showToastMsg: Boolean) {
+        val map = uiState.value.settings.customPartMap
+        val cleanedExs = draft.exercises
+            .map { it.copy(name = it.name.trim()) }
+            .filter { it.name.isNotEmpty() }
+
+        viewModelScope.launch {
+            if (clearDraft) {
+                draftSaveJob?.cancel()
+                draftStore.clear()
+                _hasDraft.value = false
+                _draftRestoredBanner.value = false
+            }
+            if (cleanedExs.isEmpty() && draft.note.trim().isEmpty()) {
+                dao.deleteWorkout(draft.id)
+                _activeDraft.value = null
+                _editingOriginal.value = null
+                return@launch
+            }
+            val inferredParts = cleanedExs.mapNotNull { Parts.of(it.name, map) }
+            val mergedParts = Parts.sortParts(draft.parts + inferredParts)
+            val saved = draft.copy(
+                parts = mergedParts,
+                exercises = cleanedExs,
+                editedAt = (System.currentTimeMillis() / 1000L).toDouble()
+            )
+            dao.upsertWorkout(saved.toEntity())
+            _activeDraft.value = saved
+            _editingOriginal.value = null
+            if (showToastMsg) {
+                val isZh = Locale.getDefault().language.startsWith("zh")
+                showToast(if (isZh) "训练已保存" else "Workout saved")
+            }
+        }
+    }
+
+    fun deleteWorkout(id: String) {
+        viewModelScope.launch {
+            dao.deleteWorkout(id)
+            if (_activeDraft.value?.id == id) {
+                if (_editingOriginal.value == null) {
+                    draftStore.clear()
+                    _hasDraft.value = false
+                }
+                _activeDraft.value = null
+                _editingOriginal.value = null
+                _showLogSheet.value = false
+            }
+            val isZh = Locale.getDefault().language.startsWith("zh")
+            showToast(if (isZh) "已删除训练记录" else "Workout deleted")
+        }
     }
 
     fun triggerAutoRestIfEligible(exercise: Exercise, setIndex: Int, set: SetRow) {
@@ -386,42 +629,8 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
             "Set ${setIndex + 1} done · Rest started"
         }
         viewModelScope.launch {
-            kotlinx.coroutines.delay(1800)
+            delay(1800L)
             _autoRestBanner.value = null
-        }
-    }
-
-    fun saveDraft() {
-        val draft = _activeDraft.value ?: return
-        val map = uiState.value.settings.customPartMap
-        val cleanedExs = draft.exercises
-            .map { it.copy(name = it.name.trim()) }
-            .filter { it.name.isNotEmpty() }
-
-        viewModelScope.launch {
-            if (cleanedExs.isEmpty() && draft.note.trim().isEmpty()) {
-                dao.deleteWorkout(draft.id)
-                _activeDraft.value = null
-                return@launch
-            }
-            val inferredParts = cleanedExs.mapNotNull { Parts.of(it.name, map) }
-            val mergedParts = Parts.sortParts(draft.parts + inferredParts)
-            val saved = draft.copy(
-                parts = mergedParts,
-                exercises = cleanedExs,
-                editedAt = (System.currentTimeMillis() / 1000L).toDouble()
-            )
-            dao.upsertWorkout(saved.toEntity())
-            _activeDraft.value = saved
-            val isZh = Locale.getDefault().language.startsWith("zh")
-            showToast(if (isZh) "训练已保存" else "Workout saved")
-        }
-    }
-
-    fun deleteWorkout(id: String) {
-        viewModelScope.launch {
-            dao.deleteWorkout(id)
-            if (_activeDraft.value?.id == id) _activeDraft.value = null
         }
     }
 
@@ -434,22 +643,14 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch { settingsStore.setRestPresetSec(seconds) }
     }
 
-    fun adjustRest(deltaSec: Int) {
-        RestTimerService.adjust(getApplication(), deltaSec)
-    }
-
-    fun stopRest() {
-        RestTimerService.stop(getApplication())
-    }
+    fun adjustRest(deltaSec: Int) { RestTimerService.adjust(getApplication(), deltaSec) }
+    fun stopRest() { RestTimerService.stop(getApplication()) }
 
     // ---- Weight (Always kg) ----
 
     fun logWeightKg(kg: Double, date: String = Day.today) {
         if (kg <= 0.0) return
-        val rounded = WU.round2HalfUp(kg)
-        viewModelScope.launch {
-            dao.upsertWeight(WeightRow(date = date, kg = rounded).toEntity())
-        }
+        viewModelScope.launch { dao.upsertWeight(WeightRow(date = date, kg = WU.round2HalfUp(kg)).toEntity()) }
     }
 
     fun deleteWeight(date: String) {
@@ -458,13 +659,8 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
 
     // ---- Diet & Supplements ----
 
-    fun saveFoodItem(food: FoodItem) {
-        viewModelScope.launch { dao.upsertFood(food.toEntity()) }
-    }
-
-    fun deleteFoodItem(id: String) {
-        viewModelScope.launch { dao.deleteFood(id) }
-    }
+    fun saveFoodItem(food: FoodItem) = viewModelScope.launch { dao.upsertFood(food.toEntity()) }
+    fun deleteFoodItem(id: String) = viewModelScope.launch { dao.deleteFood(id) }
 
     fun addMealEntry(
         name: String,
@@ -476,13 +672,12 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         day: String = Day.today,
         unitLabel: String? = null
     ) {
-        val total = per100.scaled(grams)
         val entry = MealEntry(
             day = day,
             meal = meal,
             name = name,
             grams = grams,
-            total = total,
+            total = per100.scaled(grams),
             foodId = foodId,
             source = source,
             unitLabel = unitLabel
@@ -490,39 +685,24 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch { dao.upsertMealEntry(entry.toEntity()) }
     }
 
-    fun deleteMealEntry(id: String) {
-        viewModelScope.launch { dao.deleteMealEntry(id) }
-    }
-
-    fun updateDietGoal(goal: DietGoal) {
-        viewModelScope.launch { settingsStore.setDietGoal(goal) }
-    }
+    fun deleteMealEntry(id: String) = viewModelScope.launch { dao.deleteMealEntry(id) }
+    fun updateDietGoal(goal: DietGoal) = viewModelScope.launch { settingsStore.setDietGoal(goal) }
 
     suspend fun lookupBarcode(code: String, isChinese: Boolean): BarcodeLookupResult {
         val clean = code.filter { it.isDigit() }
-        val local = dao.findFoodByBarcode(clean)?.toModel()
-        if (local != null) {
-            return BarcodeLookupResult.Found(local, null, null)
-        }
+        dao.findFoodByBarcode(clean)?.toModel()?.let { return BarcodeLookupResult.Found(it, null, null) }
         return EventsCdn.lookupBarcode(clean, isChinese)
     }
 
-    fun saveSupplement(supp: Supplement) {
-        viewModelScope.launch { dao.upsertSupplement(supp.toEntity()) }
-    }
-
-    fun deleteSupplement(id: String) {
-        viewModelScope.launch { dao.deleteSupplement(id) }
-    }
+    fun saveSupplement(supp: Supplement) = viewModelScope.launch { dao.upsertSupplement(supp.toEntity()) }
+    fun deleteSupplement(id: String) = viewModelScope.launch { dao.deleteSupplement(id) }
 
     fun toggleSupplementTaken(supp: Supplement, day: String = Day.today) {
         viewModelScope.launch {
             val st = uiState.value
-            val existing = st.intakeLogs.firstOrNull { it.date == day && it.supplementId == supp.id }
-            val wasTaken = existing?.status == IntakeStatus.taken
+            val wasTaken = st.intakeLogs.any { it.date == day && it.supplementId == supp.id && it.status == IntakeStatus.taken }
             if (wasTaken) {
                 dao.deleteIntakeLog(day, supp.id)
-                // 回补库存 & 移除联动饮食
                 supp.remaining?.let { rem ->
                     val delta = max(1, ceil(supp.dose).toInt())
                     dao.upsertSupplement(supp.copy(remaining = rem + delta).toEntity())
@@ -554,11 +734,9 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
 
     // ---- Races ----
 
-    fun toggleFollowRace(raceId: String) {
-        viewModelScope.launch { settingsStore.toggleFollowRace(raceId) }
-    }
+    fun toggleFollowRace(raceId: String) = viewModelScope.launch { settingsStore.toggleFollowRace(raceId) }
 
-    // ---- Settings & Backup ----
+    // ---- Settings, PlateCfg, Targets & Clear Data with Undo (C5/C8/C9) ----
 
     fun updateNickname(name: String) = viewModelScope.launch { settingsStore.updateNickname(name) }
     fun setGlobalLb(lb: Boolean) = viewModelScope.launch { settingsStore.setGlobalLb(lb) }
@@ -568,13 +746,54 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
     fun setSkin(skin: AppSkin) = viewModelScope.launch { settingsStore.setSkin(skin) }
     fun setCycle(cycle: Cycle) = viewModelScope.launch { settingsStore.setCycle(cycle) }
     fun setAutoRest(on: Boolean) = viewModelScope.launch { settingsStore.setAutoRest(on) }
-    fun setStepGoal(goal: Int) = viewModelScope.launch { settingsStore.setStepGoal(goal) }
-    fun setSleepGoalMin(min: Int) = viewModelScope.launch { settingsStore.setSleepGoalMin(min) }
+    fun setPlateConfig(exName: String, cfg: PlateCfg?) = viewModelScope.launch { settingsStore.setPlateConfig(exName, cfg) }
+    fun setExerciseTarget(exName: String, targetKg: Double?) = viewModelScope.launch { settingsStore.setExerciseTarget(exName, targetKg) }
 
     fun setReminder(enabled: Boolean, hour: Int, minute: Int) {
         viewModelScope.launch {
             settingsStore.setReminder(enabled, hour, minute)
             CycleReminderWorker.schedule(getApplication(), enabled, hour, minute)
+        }
+    }
+
+    /** 清空勾选的数据并返回可供撤销的快照（C9） */
+    fun clearSelectedData(
+        clearWorkouts: Boolean,
+        clearWeights: Boolean,
+        clearDays: Boolean,
+        onDone: (ClearDataUndoSnapshot) -> Unit
+    ) {
+        val st = uiState.value
+        val snap = ClearDataUndoSnapshot(
+            workouts = st.workouts,
+            weights = st.weights,
+            restDays = st.settings.restDays,
+            doneDays = st.settings.doneDays
+        )
+        viewModelScope.launch {
+            if (clearWorkouts) {
+                dao.clearWorkouts()
+                draftStore.clear()
+                _hasDraft.value = false
+                _activeDraft.value = null
+            }
+            if (clearWeights) {
+                dao.clearWeights()
+            }
+            if (clearDays) {
+                settingsStore.setRestAndDoneDays(emptySet(), emptySet())
+            }
+            onDone(snap)
+        }
+    }
+
+    fun restoreClearedData(snap: ClearDataUndoSnapshot) {
+        viewModelScope.launch {
+            if (snap.workouts.isNotEmpty()) dao.upsertWorkouts(snap.workouts.map { it.toEntity() })
+            if (snap.weights.isNotEmpty()) dao.upsertWeights(snap.weights.map { it.toEntity() })
+            settingsStore.setRestAndDoneDays(snap.restDays, snap.doneDays)
+            val isZh = Locale.getDefault().language.startsWith("zh")
+            showToast(if (isZh) "已恢复数据" else "Data restored")
         }
     }
 
@@ -589,12 +808,8 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
                 val existingW = dao.getAllWorkouts().mapNotNull { it.toModel() }
                 val existingWt = dao.getAllWeights().map { it.toModel() }
                 val parsed = BackupCodec.importBackup(raw, existingW, existingWt)
-                if (parsed.newWorkouts.isNotEmpty()) {
-                    dao.upsertWorkouts(parsed.newWorkouts.map { it.toEntity() })
-                }
-                if (parsed.mergedWeights.isNotEmpty()) {
-                    dao.upsertWeights(parsed.mergedWeights.map { it.toEntity() })
-                }
+                if (parsed.newWorkouts.isNotEmpty()) dao.upsertWorkouts(parsed.newWorkouts.map { it.toEntity() })
+                if (parsed.mergedWeights.isNotEmpty()) dao.upsertWeights(parsed.mergedWeights.map { it.toEntity() })
                 parsed.newWorkouts.size to parsed.importedWeights.size
             }
             onDone(res)

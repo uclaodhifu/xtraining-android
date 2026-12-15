@@ -88,16 +88,11 @@ fun RacesScreen(
                 fontSize = 32.sp,
                 fontWeight = FontWeight.Bold
             )
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                tabs.forEachIndexed { idx, label ->
-                    GlassPillButton(
-                        text = label,
-                        selected = pagerState.currentPage == idx,
-                        onClick = { scope.launch { pagerState.animateScrollToPage(idx) } },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
+            PixelSegmentedRow(
+                options = tabs,
+                selectedIndex = pagerState.currentPage,
+                onSelect = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } }
+            )
         }
 
         HorizontalPager(
@@ -196,10 +191,7 @@ private fun RaceFlipCountdownCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(
-                Brush.linearGradient(listOf(Color(0xFF1A1A20), Color(0xFF0E0E12)))
-            )
-            .border(0.75.dp, Color.White.copy(alpha = 0.14f), shape)
+            .background(Color(0xFF1B1C22))
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -310,7 +302,6 @@ private fun FlipDigitBox(value: Int, label: String, modifier: Modifier) {
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
             .background(Color.White.copy(alpha = 0.10f))
-            .border(0.5.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(16.dp))
             .padding(vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {

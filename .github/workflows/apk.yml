@@ -6,11 +6,11 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. android-v1.0)'
+        description: 'Release tag (e.g. android-v1.1)'
         required: false
-        default: 'android-v1.0'
+        default: 'android-v1.1'
       capture_screenshots:
-        description: 'Capture 12 light/dark Compose screenshots via Roborazzi'
+        description: 'Capture light/dark Compose screenshots via Roborazzi'
         required: false
         type: boolean
         default: true
@@ -65,13 +65,14 @@ jobs:
         run: |
           ./gradlew assembleRelease --stacktrace
           APK_SRC="app/build/outputs/apk/release/app-release.apk"
-          APK_OUT="XTraining-android-v1.0.apk"
+          APK_OUT="XTraining-android-v1.1.apk"
           cp "$APK_SRC" "$APK_OUT"
           SIZE_BYTES=$(stat -c%s "$APK_OUT")
           SIZE_MB=$(awk "BEGIN {printf \"%.2f\", $SIZE_BYTES / 1048576}")
           echo "Built $APK_OUT (${SIZE_MB} MB)"
           if [ "$SIZE_BYTES" -gt 31457280 ]; then
-            echo "::warning::APK size ${SIZE_MB} MB exceeds 30 MB target!"
+            echo "::error::APK size ${SIZE_MB} MB exceeds 30 MB limit!"
+            exit 1
           fi
           # Verify APK signature with apksigner
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
@@ -90,37 +91,42 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: XTraining-android-v1.0-apk
-          path: XTraining-android-v1.0.apk
+          name: XTraining-android-v1.1-apk
+          path: XTraining-android-v1.1.apk
 
       - name: Upload Screenshots Artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: XTraining-android-v1.0-screenshots
+          name: XTraining-android-v1.1-screenshots
           path: screenshots_out/*.png
           if-no-files-found: ignore
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ inputs.tag || 'android-v1.0' }}
+          TAG_NAME: ${{ inputs.tag || 'android-v1.1' }}
         run: |
           cat << 'EOF' > release-notes.txt
-          X Training 安卓版 1.0（测试版，直接安装 APK）
-          - 记录训练、训练周期、组间休息计时（通知栏倒计时）
-          - 进步曲线、渐进超负荷、体重记录
-          - 饮食记录：扫条码、拍配料表
-          - 读取 Health Connect 的步数、睡眠、心率
-          - 赛事日历
-          - 可导入 iPhone 版导出的备份
-          安装：手机上打开 APK，按提示允许“安装未知来源应用”。
+          X Training 安卓版 1.1（可直接覆盖 1.0 安装，数据保留）
+          - 全新 Pixel 风格界面，白天、夜间都重新调过颜色
+          - 换上新款斜体细线 X 应用图标（同步 iOS）
+          - 新增「热门」：每周健身热门视频榜，点一下直接跳抖音
+          - 开始训练改成从底部弹出，不会再跳到别的页面
+          - 训练自动保存：App 被关掉也不会丢，重开就能接着记
+          - 以前的训练可以修改和删除；「我」页新增最近训练，运动日历支持点击编辑
+          - 动作可以长按拖动排序；新增器械调整备注和挂片记录
+          - 进步页可以给每个动作设目标重量；修复曲线坐标轴日期与整数刻度显示
+          - 国行手机免装 Health Connect：支持手机自带硬件计步、手动记录昨晚睡眠与静息心率
+          - 休息可以选 1分30；全 App 加了震动反馈
+          - 可以清空数据，清完还能撤销
+          安装：手机上打开 APK，直接覆盖安装即可保留 1.0 全部记录。
           EOF
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" XTraining-android-v1.0.apk --clobber
+            gh release upload "$TAG_NAME" XTraining-android-v1.1.apk --clobber
             gh release edit "$TAG_NAME" --notes-file release-notes.txt
           else
-            gh release create "$TAG_NAME" XTraining-android-v1.0.apk \
-              --title "X Training Android v1.0" \
+            gh release create "$TAG_NAME" XTraining-android-v1.1.apk \
+              --title "X Training Android v1.1" \
               --notes-file release-notes.txt
           fi

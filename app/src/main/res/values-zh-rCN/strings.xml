@@ -2,11 +2,11 @@
 <resources>
     <string name="app_name">XTraining</string>
 
-    <!-- Bottom Bar 5 Tabs -->
+    <!-- Bottom Bar 5 Tabs (v1.1 iOS Order) -->
     <string name="tab_home">首页</string>
-    <string name="tab_log">记录</string>
-    <string name="tab_progress">进步</string>
     <string name="tab_races">赛事</string>
+    <string name="tab_hot">热门</string>
+    <string name="tab_progress">进步</string>
     <string name="tab_me">我</string>
 
     <!-- Parts -->
@@ -43,20 +43,38 @@
     <string name="home_pr">个人纪录</string>
     <string name="home_streak">坚持</string>
     <string name="home_sleep">睡眠</string>
+    <string name="home_sleep_tap_log">点此记录昨晚睡眠</string>
     <string name="home_steps">步数</string>
+    <string name="home_steps_allow">点此允许读取步数</string>
+    <string name="home_steps_unsupported">本机不支持计步</string>
     <string name="home_diet">饮食</string>
     <string name="home_supplements">补剂</string>
-    <string name="home_not_connected">未连接</string>
 
-    <!-- Log -->
+    <!-- Trending -->
+    <string name="hot_title">热门视频</string>
+    <string name="hot_sort_hot">热度</string>
+    <string name="hot_sort_likes">点赞</string>
+    <string name="hot_sort_collects">收藏</string>
+    <string name="hot_all_categories">全部分类</string>
+    <string name="hot_new_badge">新</string>
+
+    <!-- Log Bottom Sheet -->
     <string name="log_title">记录训练</string>
+    <string name="log_edit_title">修改训练</string>
     <string name="log_today">今天</string>
     <string name="log_done">完成</string>
     <string name="log_cancel">取消</string>
+    <string name="log_close">关闭</string>
+    <string name="log_draft_restored">已恢复未保存的草稿</string>
+    <string name="log_clear_draft">清除草稿</string>
+    <string name="log_delete_workout">删除训练</string>
     <string name="log_add_exercise">添加动作</string>
     <string name="log_add_set">+ 加一组</string>
     <string name="log_follow_last">照着上次练</string>
     <string name="log_previous">上次</string>
+    <string name="log_setup_notes">器械调整</string>
+    <string name="log_plate_mode">按片记录</string>
+    <string name="log_drag_hint">长按动作卡片可拖动排序</string>
     <string name="log_notes">备注</string>
     <string name="log_how_did_it_feel">今天感觉</string>
     <string name="log_rest_pause">+ 组内暂停</string>
@@ -81,6 +99,10 @@
     <string name="progress_best_weight">最佳重量</string>
     <string name="progress_volume">容量</string>
     <string name="progress_weight_trend">体重趋势 (kg)</string>
+    <string name="progress_target_weight">目标重量</string>
+    <string name="progress_target_tap_set">点此设置</string>
+    <string name="progress_target_clear">清除目标</string>
+    <string name="progress_history">历史记录</string>
     <string name="progress_improved">已进步</string>
     <string name="progress_even">持平</string>
     <string name="progress_missed">没完成</string>
@@ -125,6 +147,7 @@
     <!-- Me -->
     <string name="me_title">我</string>
     <string name="me_nickname">你的昵称</string>
+    <string name="me_recent_workouts">最近训练</string>
     <string name="me_calendar">运动日历</string>
     <string name="me_weight_unit">训练重量单位</string>
     <string name="me_per_exercise_unit">每个动作单独选单位</string>
@@ -134,11 +157,18 @@
     <string name="me_theme_dark">夜间</string>
     <string name="me_theme_color">主题配色</string>
     <string name="me_cycle_plan">训练周期</string>
+    <string name="me_default_rest">默认休息时长</string>
     <string name="me_reminder">周期训练提醒</string>
-    <string name="me_health_connect">Health Connect 健康数据</string>
+    <string name="me_health_data">健康数据</string>
+    <string name="me_health_hc_connected">已连接 Health Connect</string>
+    <string name="me_health_phone_manual">手机计步 + 手动记录</string>
+    <string name="me_rhr">静息心率</string>
+    <string name="me_xiaomi_guide">小米/红米步数设置说明</string>
     <string name="me_backup">备份与恢复</string>
     <string name="me_export_backup">导出备份 JSON</string>
     <string name="me_import_backup">从文件导入备份（兼容 iOS）</string>
     <string name="me_paste_backup">粘贴备份内容</string>
+    <string name="me_clear_data">清空数据</string>
+    <string name="me_undo_restore">撤销，恢复记录</string>
     <string name="me_body_weight_fixed_kg">身体体重固定使用 kg，切磅只影响训练重量显示</string>
 </resources>

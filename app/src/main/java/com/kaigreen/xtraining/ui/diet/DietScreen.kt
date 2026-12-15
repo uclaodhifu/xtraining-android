@@ -94,16 +94,11 @@ fun DietScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(p.card)
-                            .border(0.5.dp, p.cardBorder, CircleShape)
-                            .clickable(onClick = onBack),
-                        contentAlignment = Alignment.Center
+                    FilledTonalIconButton(
+                        onClick = onBack,
+                        modifier = Modifier.size(38.dp)
                     ) {
-                        Icon(Icons.Rounded.ArrowBack, contentDescription = null, tint = p.textPrimary, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(20.dp))
                     }
                     Text(
                         text = if (isZh) "饮食与补剂" else "Diet & Supplements",
@@ -112,38 +107,26 @@ fun DietScreen(
                         fontWeight = FontWeight.Bold
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(p.accent)
-                        .clickable {
-                            if (pagerState.currentPage == 3) showAddSuppDialog = true
-                            else showManualFoodDialog = true
-                        },
-                    contentAlignment = Alignment.Center
+                FilledIconButton(
+                    onClick = {
+                        if (pagerState.currentPage == 3) showAddSuppDialog = true
+                        else showManualFoodDialog = true
+                    },
+                    modifier = Modifier.size(38.dp)
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, tint = p.onAccent, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
                 }
             }
 
-            // 4 分段条
-            Row(
+            // 4 分段条（Pixel M3 SegmentedButton）
+            PixelSegmentedRow(
+                options = tabNames,
+                selectedIndex = pagerState.currentPage,
+                onSelect = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
                 modifier = Modifier
-                    .fillMaxWidth()
                     .padding(horizontal = 16.dp)
-                    .padding(bottom = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                tabNames.forEachIndexed { idx, label ->
-                    GlassPillButton(
-                        text = label,
-                        selected = pagerState.currentPage == idx,
-                        onClick = { scope.launch { pagerState.animateScrollToPage(idx) } },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
+                    .padding(bottom = 10.dp)
+            )
 
             scanNotice?.let { msg ->
                 Row(

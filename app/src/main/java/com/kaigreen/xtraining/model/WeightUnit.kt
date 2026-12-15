@@ -153,6 +153,11 @@ object WU {
     fun filterRepsInput(raw: String): String =
         normalizeNumericInput(raw).filter { it in '0'..'9' || it == '.' || it == '+' }
 
+    /** 可选挂片规格（与 iOS WU.plateWeights 保持一致） */
+    fun plateWeights(inLb: Boolean): List<Double> =
+        if (inLb) listOf(45.0, 35.0, 25.0, 10.0, 5.0, 2.5)
+        else listOf(20.0, 15.0, 10.0, 5.0, 2.5)
+
     /** 格式化单个动作的组摘要 */
     fun setsSummary(ex: Exercise, inLb: Boolean, isChinese: Boolean, customPartMap: Map<String, String> = emptyMap()): String {
         if (ex.isCardio(customPartMap)) {
@@ -165,7 +170,8 @@ object WU {
         }
         val active = ex.sets.filter { it.hasContent }.ifEmpty { ex.sets }
         val shown = active.take(5).map { s ->
-            val wText = displayStringFromStoredKg(s.w, inLb).ifEmpty { "0" }
+            val pList = s.p?.takeIf { it.any { c -> c > 0 } }
+            val wText = if (pList != null) pList.joinToString("/") else displayStringFromStoredKg(s.w, inLb).ifEmpty { "0" }
             val rText = s.r.trim().ifEmpty { "0" }
             "$wText × $rText"
         }

@@ -2,11 +2,11 @@
 <resources>
     <string name="app_name">XTraining</string>
 
-    <!-- Bottom Bar 5 Tabs -->
+    <!-- Bottom Bar 5 Tabs (v1.1 iOS Order) -->
     <string name="tab_home">Home</string>
-    <string name="tab_log">Log</string>
-    <string name="tab_progress">Progress</string>
     <string name="tab_races">Races</string>
+    <string name="tab_hot">Trending</string>
+    <string name="tab_progress">Progress</string>
     <string name="tab_me">Me</string>
 
     <!-- Parts -->
@@ -43,20 +43,38 @@
     <string name="home_pr">Personal Record</string>
     <string name="home_streak">Streak</string>
     <string name="home_sleep">Sleep</string>
+    <string name="home_sleep_tap_log">Tap to log last night\'s sleep</string>
     <string name="home_steps">Steps</string>
+    <string name="home_steps_allow">Tap to allow step reading</string>
+    <string name="home_steps_unsupported">Step sensor not supported</string>
     <string name="home_diet">Diet</string>
     <string name="home_supplements">Supplements</string>
-    <string name="home_not_connected">Not Connected</string>
 
-    <!-- Log -->
+    <!-- Trending -->
+    <string name="hot_title">Trending Videos</string>
+    <string name="hot_sort_hot">Trending</string>
+    <string name="hot_sort_likes">Likes</string>
+    <string name="hot_sort_collects">Saves</string>
+    <string name="hot_all_categories">All</string>
+    <string name="hot_new_badge">NEW</string>
+
+    <!-- Log Bottom Sheet -->
     <string name="log_title">Workout Log</string>
+    <string name="log_edit_title">Edit Workout</string>
     <string name="log_today">Today</string>
     <string name="log_done">Done</string>
     <string name="log_cancel">Cancel</string>
+    <string name="log_close">Close</string>
+    <string name="log_draft_restored">Restored unsaved draft</string>
+    <string name="log_clear_draft">Clear Draft</string>
+    <string name="log_delete_workout">Delete Workout</string>
     <string name="log_add_exercise">Add Exercise</string>
     <string name="log_add_set">+ Add Set</string>
     <string name="log_follow_last">Repeat Last Session</string>
     <string name="log_previous">Last</string>
+    <string name="log_setup_notes">Machine Setup</string>
+    <string name="log_plate_mode">Plate Mode</string>
+    <string name="log_drag_hint">Long-press an exercise card to reorder</string>
     <string name="log_notes">Notes</string>
     <string name="log_how_did_it_feel">How did it feel?</string>
     <string name="log_rest_pause">+ Rest-Pause</string>
@@ -81,6 +99,10 @@
     <string name="progress_best_weight">Best Weight</string>
     <string name="progress_volume">Volume</string>
     <string name="progress_weight_trend">Body Weight (kg)</string>
+    <string name="progress_target_weight">Target Weight</string>
+    <string name="progress_target_tap_set">Tap to Set</string>
+    <string name="progress_target_clear">Clear Target</string>
+    <string name="progress_history">Workout History</string>
     <string name="progress_improved">Improved</string>
     <string name="progress_even">Even</string>
     <string name="progress_missed">Missed</string>
@@ -125,6 +147,7 @@
     <!-- Me -->
     <string name="me_title">Me</string>
     <string name="me_nickname">Your Nickname</string>
+    <string name="me_recent_workouts">Recent Workouts</string>
     <string name="me_calendar">Workout Calendar</string>
     <string name="me_weight_unit">Weight Unit</string>
     <string name="me_per_exercise_unit">Unit per Exercise</string>
@@ -134,11 +157,18 @@
     <string name="me_theme_dark">Dark</string>
     <string name="me_theme_color">Theme Color</string>
     <string name="me_cycle_plan">Training Cycle</string>
+    <string name="me_default_rest">Default Rest Duration</string>
     <string name="me_reminder">Cycle Reminder</string>
-    <string name="me_health_connect">Health Connect</string>
+    <string name="me_health_data">Health Data</string>
+    <string name="me_health_hc_connected">Health Connect Connected</string>
+    <string name="me_health_phone_manual">Phone Steps + Manual</string>
+    <string name="me_rhr">Resting Heart Rate</string>
+    <string name="me_xiaomi_guide">Xiaomi / Redmi Step Guide</string>
     <string name="me_backup">Backup &amp; Restore</string>
     <string name="me_export_backup">Export Backup JSON</string>
     <string name="me_import_backup">Import iOS / Backup JSON</string>
     <string name="me_paste_backup">Paste Backup JSON</string>
+    <string name="me_clear_data">Clear Data</string>
+    <string name="me_undo_restore">Undo &amp; Restore Records</string>
     <string name="me_body_weight_fixed_kg">Body weight is always stored and displayed in kg</string>
 </resources>

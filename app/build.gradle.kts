@@ -15,8 +15,8 @@ android {
         applicationId = "com.kaigreen.xtraining"
         minSdk = 28
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -62,6 +62,11 @@ android {
         debug {
             isMinifyEnabled = false
         }
+    }
+
+    sourceSets {
+        getByName("test").assets.srcDir("$projectDir/schemas")
+        getByName("androidTest").assets.srcDir("$projectDir/schemas")
     }
 
     compileOptions {
@@ -124,6 +129,10 @@ dependencies {
     implementation("androidx.room:room-runtime:$roomVersion")
     implementation("androidx.room:room-ktx:$roomVersion")
     ksp("androidx.room:room-compiler:$roomVersion")
+    testImplementation("androidx.room:room-testing:$roomVersion")
+
+    // Coil (热门视频封面与头像异步加载)
+    implementation("io.coil-kt:coil-compose:2.7.0")
 
     // DataStore
     implementation("androidx.datastore:datastore-preferences:1.1.2")
@@ -155,11 +164,16 @@ dependencies {
     // Unit Tests
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.test:core-ktx:1.6.1")
+    testImplementation("androidx.test.ext:junit-ktx:1.2.1")
 
     // Debug Screenshot Tests (Roborazzi + Robolectric Native Graphics)
-    testDebugImplementation("org.robolectric:robolectric:4.14.1")
-    testDebugImplementation("androidx.test.ext:junit-ktx:1.2.1")
     testDebugImplementation("androidx.compose.ui:ui-test-junit4")
     testDebugImplementation("io.github.takahirom.roborazzi:roborazzi:1.43.1")
     testDebugImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.43.1")
+}
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }

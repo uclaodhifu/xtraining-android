@@ -1,11 +1,13 @@
 package com.kaigreen.xtraining.ui.log
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -15,7 +17,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -25,147 +26,300 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.service.RestTimerState
 import com.kaigreen.xtraining.ui.UiState
 import com.kaigreen.xtraining.ui.theme.*
-import java.util.UUID
+import kotlin.math.abs
 
 /**
- * 训练本风格记录页（1:1 复刻 iOS EntryView.swift + 保留单组绿/红渐变行底色 + 组内暂停 10+5 + 自动休息）
+ * B2 底部全屏弹出记录训练面板（顶部留 52dp 露出首页并加遮罩）：
+ * - 新训练有动作时拦截下滑和系统返回键，必须点「取消」或「✓ 完成」
+ * - C1 草稿恢复条 + 清除草稿
+ * - C2 修改旧训练 + 删除训练（二次确认）
+ * - C3 动作卡长按拖动排序 + 抬升震动 + 底部提示小字
+ * - C4 器械调整备注（Setup Notes）
+ * - C5 挂片模式（1-3 挂杆，2/1×8，总重自动回写 kg）
+ * - C6 补齐 1:30 休息时长 + primaryContainer 底部胶囊休息条
+ * - 添加动作使用 Outlined 按钮放在动作列表末尾，绝不与底栏或休息条重叠
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LogScreen(
+fun LogWorkoutBottomSheet(
     state: UiState,
-    onEnsureDraft: () -> Unit,
+    onDismiss: () -> Unit,
+    onSaveAndClose: () -> Unit,
+    onDeleteWorkout: (String) -> Unit,
+    onClearRestoredDraft: () -> Unit,
     onUpdateDraft: ((Workout) -> Workout) -> Unit,
-    onSaveDraft: () -> Unit,
     onSetExerciseUnit: (String, Boolean) -> Unit,
+    onSetPlateConfig: (String, PlateCfg?) -> Unit,
     onTriggerAutoRest: (Exercise, Int, SetRow) -> Unit,
     onStartRest: (Int, String) -> Unit,
     onSelectRestPreset: (Int) -> Unit,
     onAdjustRest: (Int) -> Unit,
     onStopRest: () -> Unit
 ) {
-    val p = LocalXtPalette.current
+    val draft = state.activeDraft ?: Workout(date = state.today)
+    val blockDismiss = !state.isEditingExisting && draft.exercises.isNotEmpty()
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { next ->
+            if (next == SheetValue.Hidden && blockDismiss) false else true
+        }
+    )
+
+    ModalBottomSheet(
+        onDismissRequest = {
+            if (!blockDismiss) onDismiss()
+        },
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.background,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { BottomSheetDefaults.DragHandle() },
+        modifier = Modifier.padding(top = 52.dp)
+    ) {
+        BackHandler(enabled = blockDismiss) {
+            // 新训练已有动作时禁止直接返回关闭，保持和 iOS interactiveDismissDisabled 一致
+        }
+        LogSheetContent(
+            state = state,
+            onDismiss = onDismiss,
+            onSaveAndClose = onSaveAndClose,
+            onDeleteWorkout = onDeleteWorkout,
+            onClearRestoredDraft = onClearRestoredDraft,
+            onUpdateDraft = onUpdateDraft,
+            onSetExerciseUnit = onSetExerciseUnit,
+            onSetPlateConfig = onSetPlateConfig,
+            onTriggerAutoRest = onTriggerAutoRest,
+            onStartRest = onStartRest,
+            onSelectRestPreset = onSelectRestPreset,
+            onAdjustRest = onAdjustRest,
+            onStopRest = onStopRest
+        )
+    }
+}
+
+@Composable
+fun LogSheetContent(
+    state: UiState,
+    onDismiss: () -> Unit,
+    onSaveAndClose: () -> Unit,
+    onDeleteWorkout: (String) -> Unit,
+    onClearRestoredDraft: () -> Unit,
+    onUpdateDraft: ((Workout) -> Workout) -> Unit,
+    onSetExerciseUnit: (String, Boolean) -> Unit,
+    onSetPlateConfig: (String, PlateCfg?) -> Unit,
+    onTriggerAutoRest: (Exercise, Int, SetRow) -> Unit,
+    onStartRest: (Int, String) -> Unit,
+    onSelectRestPreset: (Int) -> Unit,
+    onAdjustRest: (Int) -> Unit,
+    onStopRest: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
     val isZh = LocalIsChinese.current
     val focusManager = LocalFocusManager.current
+    val view = LocalView.current
+
     var showPicker by remember { mutableStateOf(false) }
     var detailExercise by remember { mutableStateOf<ExerciseInfo?>(null) }
+    var setupEditingIndex by remember { mutableStateOf<Int?>(null) }
+    var plateConfigExerciseName by remember { mutableStateOf<String?>(null) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    LaunchedEffect(state.activeDraft == null) {
-        if (state.activeDraft == null) onEnsureDraft()
-    }
+    // C3 长按拖动排序状态
+    var draggingIndex by remember { mutableStateOf<Int?>(null) }
+    var dragAccumY by remember { mutableFloatStateOf(0f) }
 
     val draft = state.activeDraft ?: Workout(date = state.today)
     val customPartMap = state.settings.customPartMap
+    val setCount = draft.setCount(customPartMap)
+
+    val centerTitle = when {
+        state.isEditingExisting -> if (isZh) "修改训练" else "Edit Workout"
+        draft.parts.isNotEmpty() -> DataVocab.partsJoined(draft.parts, " + ", isZh)
+        else -> if (isZh) "记录训练" else "Log Workout"
+    }
+    val subLine = if (draft.date == state.today) {
+        if (isZh) "今天 · 已完成 $setCount 组" else "Today · $setCount sets done"
+    } else {
+        if (isZh) "${Day.shortLabel(draft.date, true)} · $setCount 组" else "${Day.shortLabel(draft.date, false)} · $setCount sets"
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp)
-                .padding(top = 12.dp, bottom = 186.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            // 顶部栏：日期与部位 + 完成胶囊按钮
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = if (draft.parts.isEmpty()) {
-                            Day.shortLabel(draft.date, isZh)
-                        } else {
-                            "${DataVocab.partsJoined(draft.parts, " + ", isZh)} · ${draft.setCount(customPartMap)} ${if (isZh) "组" else "sets"}"
-                        },
-                        color = p.textSecondary,
-                        fontSize = 13.sp
-                    )
-                    Text(
-                        text = if (draft.date == state.today) (if (isZh) "今天" else "Today") else Day.shortLabel(draft.date, isZh),
-                        color = p.textPrimary,
-                        fontSize = 32.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(p.card)
-                        .border(0.75.dp, p.accent.copy(alpha = 0.5f), CircleShape)
-                        .clickable {
-                            focusManager.clearFocus()
-                            onSaveDraft()
-                        }
-                        .padding(horizontal = 20.dp, vertical = 10.dp)
-                ) {
-                    Text(
-                        text = if (isZh) "完成" else "Done",
-                        color = p.accent,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-
-            // 部位多选条（胸/肩/背/腿/手臂/腹肌/有氧）
+        Column(modifier = Modifier.fillMaxSize()) {
+            // 顶部栏：左取消/关闭，中标题+副标题，右 ✓ 完成 (+ 编辑旧训练溢出删)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Parts.all.forEach { part ->
-                    val selected = part in draft.parts
-                    GlassPillButton(
-                        text = DataVocab.partLabel(part, isZh),
-                        selected = selected,
-                        onClick = {
-                            onUpdateDraft { w ->
-                                val next = w.parts.toMutableList()
-                                if (part in next) next.remove(part) else next.add(part)
-                                w.copy(parts = Parts.sortParts(next))
+                TextButton(onClick = {
+                    Haptics.tap(view)
+                    focusManager.clearFocus()
+                    onDismiss()
+                }) {
+                    Text(
+                        text = if (state.isEditingExisting) (if (isZh) "关闭" else "Close") else (if (isZh) "取消" else "Cancel"),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = centerTitle,
+                        color = cs.onBackground,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = subLine,
+                        color = cs.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (state.isEditingExisting) {
+                        Box {
+                            IconButton(onClick = { showOverflowMenu = true }) {
+                                Icon(Icons.Rounded.MoreVert, contentDescription = null)
+                            }
+                            DropdownMenu(
+                                expanded = showOverflowMenu,
+                                onDismissRequest = { showOverflowMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(if (isZh) "删除训练" else "Delete Workout", color = cs.error) },
+                                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = cs.error) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        Haptics.warning(view)
+                                        showDeleteConfirm = true
+                                    }
+                                )
                             }
                         }
-                    )
+                    }
+
+                    Button(
+                        onClick = {
+                            Haptics.success(view)
+                            focusManager.clearFocus()
+                            onSaveAndClose()
+                        },
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        modifier = Modifier.height(38.dp)
+                    ) {
+                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (isZh) "完成" else "Done", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
 
-            // 若当前还没加动作，展示「照着上次练」快捷按钮
-            if (draft.exercises.isEmpty()) {
-                val mainPart = draft.parts.firstOrNull { it != "有氧" }
-                val lastMatch = mainPart?.let { part ->
-                    state.workouts.firstOrNull { w ->
-                        w.id != draft.id && part in w.parts && w.exercisesOf(part, customPartMap).isNotEmpty()
-                    }
-                }
-                if (lastMatch != null) {
+            GlassDivider()
+
+            // 主体滚动区（底部为休息胶囊条预留 96dp，确保「添加动作」等所有控件永不重叠）
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 12.dp, bottom = 104.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // C1 草稿恢复横幅
+                if (state.draftRestoredBanner && !state.isEditingExisting) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(p.accent.copy(alpha = 0.08f))
-                            .border(1.2.dp, p.accent, RoundedCornerShape(18.dp))
-                            .clickable {
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(cs.primaryContainer)
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isZh) "已恢复未保存的草稿" else "Restored unsaved draft",
+                            color = cs.onPrimaryContainer,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        TextButton(onClick = {
+                            Haptics.warning(view)
+                            onClearRestoredDraft()
+                        }) {
+                            Text(if (isZh) "清除草稿" else "Clear", fontSize = 13.sp)
+                        }
+                    }
+                }
+
+                // 部位 FilterChip 横向选择（选中左侧显示 ✓）
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Parts.all.forEach { part ->
+                        PixelFilterChip(
+                            text = DataVocab.partLabel(part, isZh),
+                            selected = part in draft.parts,
+                            onClick = {
+                                onUpdateDraft { w ->
+                                    val next = w.parts.toMutableList()
+                                    if (part in next) next.remove(part) else next.add(part)
+                                    w.copy(parts = Parts.sortParts(next))
+                                }
+                            }
+                        )
+                    }
+                }
+
+                // 照着上次练（含 setup 器械备注一起带回）
+                if (draft.exercises.isEmpty()) {
+                    val mainPart = draft.parts.firstOrNull { it != "有氧" }
+                    val lastMatch = mainPart?.let { part ->
+                        state.workouts.firstOrNull { w ->
+                            w.id != draft.id && part in w.parts && w.exercisesOf(part, customPartMap).isNotEmpty()
+                        }
+                    }
+                    if (lastMatch != null) {
+                        GlassCard(
+                            cornerRadius = 20.dp,
+                            padding = 14.dp,
+                            surfaceColor = cs.primaryContainer,
+                            onClick = {
+                                Haptics.tap(view)
                                 val copied = lastMatch.exercises.map { ex ->
                                     Exercise(
                                         name = ex.name,
@@ -175,154 +329,216 @@ fun LogScreen(
                                 }
                                 onUpdateDraft { w -> w.copy(exercises = copied) }
                             }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (isZh) "照着上次练（${Day.shortLabel(lastMatch.date, true)}）"
-                                else "Repeat Last (${Day.shortLabel(lastMatch.date, false)})",
-                                color = p.accent,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = lastMatch.exercises.joinToString(" · ") { DataVocab.exerciseDisplayName(it.name, isZh) },
-                                color = p.textSecondary,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isZh) "照着上次练（${Day.shortLabel(lastMatch.date, true)}）"
+                                        else "Repeat Last (${Day.shortLabel(lastMatch.date, false)})",
+                                        color = cs.onPrimaryContainer,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = lastMatch.exercises.joinToString(" · ") { DataVocab.exerciseDisplayName(it.name, isZh) },
+                                        color = cs.onPrimaryContainer.copy(alpha = 0.78f),
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(Icons.Rounded.Replay, contentDescription = null, tint = cs.onPrimaryContainer)
+                            }
                         }
-                        Icon(Icons.Rounded.Replay, contentDescription = null, tint = p.accent)
                     }
                 }
-            }
 
-            // 动作玻璃卡片列表
-            draft.exercises.forEachIndexed { exIndex, ex ->
-                ExerciseLogCard(
-                    exercise = ex,
-                    state = state,
-                    draftDate = draft.date,
-                    draftId = draft.id,
-                    onShowInfo = { ExerciseLib.find(ex.name)?.let { detailExercise = it } },
-                    onToggleExerciseUnit = {
-                        val curLb = state.isLbFor(ex.name)
-                        onSetExerciseUnit(ex.name, !curLb)
-                    },
-                    onDeleteExercise = {
-                        onUpdateDraft { w ->
-                            w.copy(exercises = w.exercises.filterIndexed { i, _ -> i != exIndex })
-                        }
-                    },
-                    onUpdateSet = { setIdx, updatedSet ->
-                        onUpdateDraft { w ->
-                            val exs = w.exercises.toMutableList()
-                            val curEx = exs[exIndex]
-                            val sets = curEx.sets.toMutableList()
-                            sets[setIdx] = updatedSet
-                            exs[exIndex] = curEx.copy(sets = sets)
-                            w.copy(exercises = exs)
-                        }
-                    },
-                    onDoneEditingSet = { setIdx, setRow ->
-                        focusManager.clearFocus()
-                        onTriggerAutoRest(ex, setIdx, setRow)
-                    },
-                    onAddSet = {
-                        onUpdateDraft { w ->
-                            val exs = w.exercises.toMutableList()
-                            val curEx = exs[exIndex]
-                            val last = curEx.sets.lastOrNull()
-                            val newSet = if (last != null) {
-                                SetRow(w = last.w, r = last.r, min = last.min, p = last.p)
-                            } else SetRow()
-                            exs[exIndex] = curEx.copy(sets = curEx.sets + newSet)
-                            w.copy(exercises = exs)
-                        }
-                    },
-                    onRemoveSet = { setIdx ->
-                        onUpdateDraft { w ->
-                            val exs = w.exercises.toMutableList()
-                            val curEx = exs[exIndex]
-                            if (curEx.sets.size <= 1) return@onUpdateDraft w
-                            exs[exIndex] = curEx.copy(sets = curEx.sets.filterIndexed { i, _ -> i != setIdx })
-                            w.copy(exercises = exs)
-                        }
-                    }
-                )
-            }
-
-            // 添加动作按钮
-            AccentCapsuleButton(
-                text = if (isZh) "添加动作" else "Add Exercise",
-                icon = Icons.Rounded.Add,
-                onClick = { showPicker = true },
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            // 心情与备注卡
-            GlassCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (isZh) "备注" else "Notes",
-                        color = p.textPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = if (isZh) "今天感觉" else "How did it feel?",
-                        color = p.textSecondary,
-                        fontSize = 13.sp
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val moods: List<Int?> = listOf(null, 0, 1, 2, 3, 4)
-                    moods.forEach { m ->
-                        GlassPillButton(
-                            text = DataVocab.moodLabel(m, isZh),
-                            selected = draft.mood == m,
-                            onClick = { onUpdateDraft { it.copy(mood = m) } }
-                        )
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(p.inputBg)
-                        .border(0.5.dp, p.inputBorder, RoundedCornerShape(14.dp))
-                        .padding(12.dp)
-                ) {
-                    if (draft.note.isEmpty()) {
-                        Text(
-                            text = if (isZh) "写点今天的体感、泵感或器械调整..." else "Add notes on form, pump, or machine setup...",
-                            color = p.textTertiary,
-                            fontSize = 14.sp
-                        )
-                    }
-                    BasicTextField(
-                        value = draft.note,
-                        onValueChange = { txt -> onUpdateDraft { it.copy(note = txt) } },
-                        textStyle = TextStyle(color = p.textPrimary, fontSize = 15.sp),
-                        cursorBrush = SolidColor(p.accent),
+                // 动作卡片列表（支持长按拖动排序）
+                draft.exercises.forEachIndexed { exIndex, ex ->
+                    val isDragging = draggingIndex == exIndex
+                    val elev by animateDpAsState(if (isDragging) 10.dp else 0.dp, label = "card_elev")
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 52.dp)
+                            .zIndex(if (isDragging) 2f else 0f)
+                            .graphicsLayer {
+                                if (isDragging) {
+                                    translationY = dragAccumY.coerceIn(-120f, 120f)
+                                    scaleX = 1.015f
+                                    scaleY = 1.015f
+                                }
+                            }
+                            .shadow(elev, RoundedCornerShape(28.dp))
+                            .pointerInput(draft.exercises.size, ex.localId) {
+                                if (draft.exercises.size < 2) return@pointerInput
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        Haptics.tap(view)
+                                        draggingIndex = exIndex
+                                        dragAccumY = 0f
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        val curIdx = draggingIndex ?: return@detectDragGesturesAfterLongPress
+                                        dragAccumY += dragAmount.y
+                                        val thresholdPx = 110f
+                                        if (dragAccumY > thresholdPx && curIdx < draft.exercises.lastIndex) {
+                                            val target = curIdx + 1
+                                            onUpdateDraft { w -> w.copy(exercises = w.exercises.moveItem(curIdx, target)) }
+                                            draggingIndex = target
+                                            dragAccumY = 0f
+                                            Haptics.tap(view)
+                                        } else if (dragAccumY < -thresholdPx && curIdx > 0) {
+                                            val target = curIdx - 1
+                                            onUpdateDraft { w -> w.copy(exercises = w.exercises.moveItem(curIdx, target)) }
+                                            draggingIndex = target
+                                            dragAccumY = 0f
+                                            Haptics.tap(view)
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        draggingIndex = null
+                                        dragAccumY = 0f
+                                    },
+                                    onDragCancel = {
+                                        draggingIndex = null
+                                        dragAccumY = 0f
+                                    }
+                                )
+                            }
+                    ) {
+                        ExerciseLogCard(
+                            exercise = ex,
+                            state = state,
+                            draftDate = draft.date,
+                            draftId = draft.id,
+                            onShowInfo = { ExerciseLib.find(ex.name)?.let { detailExercise = it } },
+                            onEditSetup = { setupEditingIndex = exIndex },
+                            onConfigurePlates = { plateConfigExerciseName = ex.name },
+                            onToggleExerciseUnit = {
+                                Haptics.tap(view)
+                                onSetExerciseUnit(ex.name, !state.isLbFor(ex.name))
+                            },
+                            onDeleteExercise = {
+                                Haptics.warning(view)
+                                onUpdateDraft { w -> w.copy(exercises = w.exercises.filterIndexed { i, _ -> i != exIndex }) }
+                            },
+                            onUpdateSet = { setIdx, updatedSet ->
+                                onUpdateDraft { w ->
+                                    val exs = w.exercises.toMutableList()
+                                    val curEx = exs[exIndex]
+                                    val sets = curEx.sets.toMutableList()
+                                    sets[setIdx] = updatedSet
+                                    exs[exIndex] = curEx.copy(sets = sets)
+                                    w.copy(exercises = exs)
+                                }
+                            },
+                            onDoneEditingSet = { setIdx, setRow ->
+                                Haptics.success(view)
+                                focusManager.clearFocus()
+                                onTriggerAutoRest(ex, setIdx, setRow)
+                            },
+                            onAddSet = {
+                                Haptics.tap(view)
+                                onUpdateDraft { w ->
+                                    val exs = w.exercises.toMutableList()
+                                    val curEx = exs[exIndex]
+                                    val last = curEx.sets.lastOrNull()
+                                    val newSet = if (last != null) SetRow(w = last.w, r = last.r, min = last.min, p = last.p) else SetRow()
+                                    exs[exIndex] = curEx.copy(sets = curEx.sets + newSet)
+                                    w.copy(exercises = exs)
+                                }
+                            },
+                            onRemoveSet = { setIdx ->
+                                Haptics.tap(view)
+                                onUpdateDraft { w ->
+                                    val exs = w.exercises.toMutableList()
+                                    val curEx = exs[exIndex]
+                                    if (curEx.sets.size <= 1) return@onUpdateDraft w
+                                    exs[exIndex] = curEx.copy(sets = curEx.sets.filterIndexed { i, _ -> i != setIdx })
+                                    w.copy(exercises = exs)
+                                }
+                            }
+                        )
+                    }
+                }
+
+                // 整行 Outlined 按钮「添加动作」（位于动作列表最后一个卡片下方，绝不与底栏重叠）
+                PixelOutlinedButton(
+                    text = if (isZh) "添加动作" else "Add Exercise",
+                    icon = Icons.Rounded.Add,
+                    onClick = {
+                        Haptics.tap(view)
+                        showPicker = true
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // C3 长按拖动排序提示（>= 2 个动作显示）
+                if (draft.exercises.size >= 2) {
+                    Text(
+                        text = if (isZh) "长按动作卡片可拖动排序" else "Long-press an exercise card to reorder",
+                        color = cs.onSurfaceVariant,
+                        fontSize = 12.sp,
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
                     )
+                }
+
+                // 心情与备注卡
+                GlassCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(if (isZh) "备注" else "Notes", color = cs.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Text(if (isZh) "今天感觉" else "How did it feel?", color = cs.onSurfaceVariant, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val moods: List<Int?> = listOf(null, 0, 1, 2, 3, 4)
+                        moods.forEach { m ->
+                            PixelFilterChip(
+                                text = DataVocab.moodLabel(m, isZh),
+                                selected = draft.mood == m,
+                                onClick = { onUpdateDraft { it.copy(mood = m) } }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
+                            .background(cs.surfaceContainerHighest)
+                            .padding(12.dp)
+                    ) {
+                        if (draft.note.isEmpty()) {
+                            Text(
+                                text = if (isZh) "写点今天的体感、泵感或器械调整..." else "Add notes on form, pump, or machine setup...",
+                                color = cs.onSurfaceVariant.copy(alpha = 0.65f),
+                                fontSize = 14.sp
+                            )
+                        }
+                        BasicTextField(
+                            value = draft.note,
+                            onValueChange = { txt -> onUpdateDraft { it.copy(note = txt) } },
+                            textStyle = TextStyle(color = cs.onSurface, fontSize = 15.sp),
+                            cursorBrush = SolidColor(cs.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                        )
+                    }
                 }
             }
         }
@@ -334,36 +550,48 @@ fun LogScreen(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 168.dp, start = 16.dp, end = 16.dp)
+                .padding(bottom = 86.dp, start = 16.dp, end = 16.dp)
         ) {
             state.autoRestBanner?.let { msg ->
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(p.card)
-                        .border(0.75.dp, p.accent.copy(alpha = 0.5f), CircleShape)
+                        .background(cs.inverseSurface)
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
-                    Text(msg, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(msg, color = cs.inverseOnSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
 
-        // 底部悬浮组间休息条（位于底栏上方）
+        // B2 / C6 组间休息胶囊条（浮在面板底部，primaryContainer 色，含 1分/1:30/2分/3分/5分 与 -15/+15/跳过）
         RestTimerBar(
             timerState = state.restTimer,
             selectedPresetSec = state.settings.restPresetSec,
-            onStart = { sec -> onStartRest(sec, draft.exercises.lastOrNull()?.name ?: "") },
-            onSelectPresetOnly = onSelectRestPreset,
-            onAdjust = onAdjustRest,
-            onStop = onStopRest,
+            onStart = { sec ->
+                Haptics.tap(view)
+                onStartRest(sec, draft.exercises.lastOrNull()?.name ?: "")
+            },
+            onSelectPresetOnly = { sec ->
+                Haptics.tap(view)
+                onSelectRestPreset(sec)
+            },
+            onAdjust = { delta ->
+                Haptics.tap(view)
+                onAdjustRest(delta)
+            },
+            onStop = {
+                Haptics.tap(view)
+                onStopRest()
+            },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 82.dp, start = 14.dp, end = 14.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
         )
     }
 
+    // 动作选择弹窗
     if (showPicker) {
         ExercisePickerModal(
             state = state,
@@ -373,20 +601,97 @@ fun LogScreen(
             onPick = { name ->
                 showPicker = false
                 val prev = state.previousSets(name, draft.date, draft.id)
+                val lastSetup = state.workouts
+                    .filter { it.id != draft.id }
+                    .flatMap { it.exercises }
+                    .firstOrNull { it.name == name && !it.setup.isNullOrBlank() }?.setup
                 val initialSet = if (Parts.of(name, customPartMap) == "有氧") {
                     SetRow(min = "30")
                 } else {
-                    prev?.firstOrNull()?.let { SetRow(w = it.w, r = it.r) } ?: SetRow()
+                    prev?.firstOrNull()?.let { SetRow(w = it.w, r = it.r, p = it.p) } ?: SetRow()
                 }
                 onUpdateDraft { w ->
                     val nextParts = Parts.of(name, customPartMap)?.let { Parts.sortParts(w.parts + it) } ?: w.parts
                     w.copy(
                         parts = nextParts,
-                        exercises = w.exercises + Exercise(name = name, sets = listOf(initialSet))
+                        exercises = w.exercises + Exercise(name = name, sets = listOf(initialSet), setup = lastSetup)
                     )
                 }
             },
             onInspectInfo = { detailExercise = it }
+        )
+    }
+
+    // C4 器械调整备注输入弹窗
+    setupEditingIndex?.let { idx ->
+        val ex = draft.exercises.getOrNull(idx)
+        if (ex != null) {
+            var setupInput by remember(ex.localId, ex.setup) { mutableStateOf(ex.setup.orEmpty()) }
+            AlertDialog(
+                onDismissRequest = { setupEditingIndex = null },
+                title = { Text(if (isZh) "器械调整备注" else "Machine Setup Note") },
+                text = {
+                    OutlinedTextField(
+                        value = setupInput,
+                        onValueChange = { setupInput = it },
+                        placeholder = { Text(if (isZh) "例如：座椅 4 档、靠背 3 档" else "e.g. Seat 4, Backrest 3") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        onUpdateDraft { w ->
+                            val list = w.exercises.toMutableList()
+                            if (idx in list.indices) {
+                                list[idx] = list[idx].copy(setup = setupInput.trim().ifEmpty { null })
+                            }
+                            w.copy(exercises = list)
+                        }
+                        setupEditingIndex = null
+                    }) { Text(if (isZh) "保存" else "Save") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { setupEditingIndex = null }) { Text(if (isZh) "取消" else "Cancel") }
+                }
+            )
+        }
+    }
+
+    // C5 挂片模式配置弹窗
+    plateConfigExerciseName?.let { exName ->
+        val inLb = state.isLbFor(exName)
+        PlateConfigDialog(
+            exerciseName = exName,
+            inLb = inLb,
+            existing = state.settings.plateConfigs[exName],
+            onDismiss = { plateConfigExerciseName = null },
+            onSave = { cfg ->
+                onSetPlateConfig(exName, cfg)
+                plateConfigExerciseName = null
+            }
+        )
+    }
+
+    // C2 删除旧训练二次确认弹窗
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text(if (isZh) "删除这次训练？" else "Delete Workout?") },
+            text = { Text(if (isZh) "删除后无法恢复，日历上该天的记录也将同步移除。" else "This workout will be permanently removed.") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = Color.White),
+                    onClick = {
+                        Haptics.warning(view)
+                        showDeleteConfirm = false
+                        onDeleteWorkout(draft.id)
+                    }
+                ) { Text(if (isZh) "确认删除" else "Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text(if (isZh) "取消" else "Cancel") }
+            }
         )
     }
 
@@ -398,7 +703,7 @@ fun LogScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "${DataVocab.partLabel(info.part, isZh)} · ${info.equipment(isZh)}",
-                        color = p.accent,
+                        color = cs.primary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -406,9 +711,7 @@ fun LogScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { detailExercise = null }) {
-                    Text(if (isZh) "知道了" else "Got it", color = p.accent)
-                }
+                TextButton(onClick = { detailExercise = null }) { Text(if (isZh) "知道了" else "Got It") }
             }
         )
     }
@@ -421,6 +724,8 @@ private fun ExerciseLogCard(
     draftDate: String,
     draftId: String,
     onShowInfo: () -> Unit,
+    onEditSetup: () -> Unit,
+    onConfigurePlates: () -> Unit,
     onToggleExerciseUnit: () -> Unit,
     onDeleteExercise: () -> Unit,
     onUpdateSet: (Int, SetRow) -> Unit,
@@ -429,10 +734,15 @@ private fun ExerciseLogCard(
     onRemoveSet: (Int) -> Unit
 ) {
     val p = LocalXtPalette.current
+    val cs = MaterialTheme.colorScheme
     val isZh = LocalIsChinese.current
+    val view = LocalView.current
+
     val isCardio = exercise.isCardio(state.settings.customPartMap)
     val inLb = state.isLbFor(exercise.name)
     val unitLabel = if (inLb) "lb" else "kg"
+    val plateCfg = if (isCardio) null else state.settings.plateConfigs[exercise.name]
+
     val prevSets = remember(exercise.name, state.workouts, draftDate) {
         state.previousSets(exercise.name, draftDate, draftId)
     }
@@ -445,95 +755,135 @@ private fun ExerciseLogCard(
         }?.date
     }
 
-    GlassCard(cornerRadius = 24.dp, padding = 14.dp) {
-        // 动作头：动作名 + 单动作单位切换 + 上次日期 + 要领/删除
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    GlassCard(cornerRadius = 28.dp, padding = 16.dp) {
+        // 动作头：动作名 + 器械调整小字(C4) + 挂片标签(C5) + 单动作单位 + 溢出菜单
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(
-                    text = DataVocab.exerciseDisplayName(exercise.name, isZh),
-                    color = p.textPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.clickable(onClick = onShowInfo)
-                )
-                if (!isCardio && state.settings.perExerciseUnit) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
-                        text = unitLabel,
-                        color = p.accent,
+                        text = DataVocab.exerciseDisplayName(exercise.name, isZh),
+                        color = cs.onSurface,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable(onClick = onShowInfo)
+                    )
+                    if (!isCardio && state.settings.perExerciseUnit) {
+                        Text(
+                            text = unitLabel,
+                            color = cs.onPrimaryContainer,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(cs.primaryContainer)
+                                .clickable(onClick = onToggleExerciseUnit)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                    if (plateCfg != null) {
+                        Text(
+                            text = if (isZh) "挂片" else "Plates",
+                            color = cs.onSecondaryContainer,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(cs.secondaryContainer)
+                                .clickable(onClick = onConfigurePlates)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                if (!exercise.setup.isNullOrBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = exercise.setup,
+                        color = cs.onSurfaceVariant,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(p.accent.copy(alpha = 0.14f))
-                            .clickable(onClick = onToggleExerciseUnit)
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable(onClick = onEditSetup)
                     )
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 if (prevDate != null) {
                     Text(
                         text = (if (isZh) "上次 " else "Last ") + Day.shortLabel(prevDate, isZh),
-                        color = p.textSecondary,
+                        color = cs.onSurfaceVariant,
                         fontSize = 12.sp
                     )
                 }
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = null,
-                    tint = p.textTertiary,
-                    modifier = Modifier
-                        .size(18.dp)
-                        .clickable(onClick = onDeleteExercise)
-                )
+                Box {
+                    IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.MoreHoriz, contentDescription = null, tint = cs.onSurfaceVariant)
+                    }
+                    DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (isZh) "器械调整" else "Machine Setup") },
+                            leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+                            onClick = { menuExpanded = false; onEditSetup() }
+                        )
+                        if (!isCardio) {
+                            DropdownMenuItem(
+                                text = { Text(if (isZh) "按片记录" else "Plate Mode") },
+                                leadingIcon = { Icon(Icons.Rounded.FitnessCenter, contentDescription = null) },
+                                onClick = { menuExpanded = false; onConfigurePlates() }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(if (isZh) "动作要领" else "Form Cues") },
+                            leadingIcon = { Icon(Icons.Rounded.Info, contentDescription = null) },
+                            onClick = { menuExpanded = false; onShowInfo() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (isZh) "删除动作" else "Remove Exercise", color = cs.error) },
+                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = cs.error) },
+                            onClick = { menuExpanded = false; onDeleteExercise() }
+                        )
+                    }
+                }
             }
         }
 
         Spacer(Modifier.height(10.dp))
 
         if (isCardio) {
-            // 有氧模式：只记分钟，不算组数
             exercise.sets.forEachIndexed { si, set ->
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = if (isZh) "时长" else "Duration",
-                        color = p.textSecondary,
-                        fontSize = 14.sp
-                    )
-                    CompactNumberField(
+                    Text(if (isZh) "时长" else "Duration", color = cs.onSurfaceVariant, fontSize = 14.sp)
+                    PixelFilledNumberField(
                         value = set.min,
                         placeholder = "30",
-                        onValueChange = { raw ->
-                            onUpdateSet(si, set.copy(min = WU.filterWeightInput(raw)))
-                        },
+                        onValueChange = { raw -> onUpdateSet(si, set.copy(min = WU.filterWeightInput(raw))) },
                         onDone = {},
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
                         modifier = Modifier.width(96.dp)
                     )
                     Text(
                         text = if (isZh) "分钟（不算组数）" else "min (not counted as sets)",
-                        color = p.textSecondary,
+                        color = cs.onSurfaceVariant,
                         fontSize = 13.sp
                     )
                 }
             }
         } else {
-            // 力量模式：序号 + 上次 + 重量×次数 + 涨跌（保留绿/红渐变行底色 + 左侧 4dp 实心竖条！）
             exercise.sets.forEachIndexed { si, set ->
                 val prevSet = prevSets?.getOrNull(si)
                 val delta = DeltaCalc.setDelta(set, prevSet, inLb, isZh)
@@ -544,8 +894,8 @@ private fun ExerciseLogCard(
                 val isDownRow = !isUpRow && (delta?.second == Trend.DOWN)
 
                 val rowBgBrush = when {
-                    isUpRow -> Brush.horizontalGradient(listOf(p.trendUp.copy(alpha = 0.28f), Color.Transparent))
-                    isDownRow -> Brush.horizontalGradient(listOf(p.trendDown.copy(alpha = 0.24f), Color.Transparent))
+                    isUpRow -> Brush.horizontalGradient(listOf(p.trendUp.copy(alpha = 0.24f), Color.Transparent))
+                    isDownRow -> Brush.horizontalGradient(listOf(p.trendDown.copy(alpha = 0.22f), Color.Transparent))
                     else -> null
                 }
                 val barColor = when {
@@ -554,7 +904,6 @@ private fun ExerciseLogCard(
                     else -> Color.Transparent
                 }
 
-                // 将存储的 kg 字符串转换成当前展示单位的编辑文本
                 var weightEdit by remember(set.localId, inLb, set.w) {
                     mutableStateOf(WU.displayStringFromStoredKg(set.w, inLb))
                 }
@@ -563,7 +912,7 @@ private fun ExerciseLogCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 3.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .then(if (rowBgBrush != null) Modifier.background(rowBgBrush) else Modifier)
                 ) {
                     if (isUpRow || isDownRow) {
@@ -571,195 +920,336 @@ private fun ExerciseLogCard(
                             modifier = Modifier
                                 .align(Alignment.CenterStart)
                                 .width(4.dp)
-                                .height(46.dp)
+                                .height(if (plateCfg != null) 70.dp else 48.dp)
                                 .background(barColor)
                         )
                     }
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = "${si + 1}",
-                            color = p.textSecondary,
-                            fontSize = 13.sp,
-                            modifier = Modifier.width(16.dp),
-                            style = TextStyle(fontFeatureSettings = "tnum")
-                        )
-                        val prevText = if (prevSet == null) "—" else {
-                            val pw = WU.displayStringFromStoredKg(prevSet.w, inLb).ifEmpty { "0" }
-                            val pr = prevSet.r.trim().ifEmpty { "0" }
-                            "$pw × $pr"
-                        }
-                        Text(
-                            text = prevText,
-                            color = p.textSecondary,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.width(60.dp),
-                            style = TextStyle(fontFeatureSettings = "tnum")
-                        )
-
-                        // 重量输入格
-                        CompactNumberField(
-                            value = weightEdit,
-                            placeholder = prevSet?.let { WU.displayStringFromStoredKg(it.w, inLb) }.orEmpty().ifEmpty { unitLabel },
-                            onValueChange = { raw ->
-                                val filtered = WU.filterWeightInput(raw)
-                                weightEdit = filtered
-                                val storedKg = WU.storedKgStringFromInput(filtered, inLb)
-                                onUpdateSet(si, set.copy(w = storedKg))
-                            },
-                            onDone = { onDoneEditingSet(si, set) },
-                            modifier = Modifier.weight(1f)
-                        )
-
-                        Text("×", color = p.textSecondary, fontSize = 14.sp)
-
-                        // 次数输入格（支持 10+5 组内暂停）
-                        CompactNumberField(
-                            value = set.r,
-                            placeholder = prevSet?.r?.ifBlank { "10" } ?: "10",
-                            allowPlus = true,
-                            onValueChange = { raw ->
-                                val filtered = WU.filterRepsInput(raw)
-                                onUpdateSet(si, set.copy(r = filtered))
-                            },
-                            onDone = { onDoneEditingSet(si, set) },
-                            modifier = Modifier.weight(0.95f)
-                        )
-
-                        // 右侧涨跌文字 / PR
-                        Box(
-                            modifier = Modifier.width(54.dp),
-                            contentAlignment = Alignment.CenterEnd
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            when {
-                                showPR -> Text(
-                                    text = "PR",
-                                    color = p.trendUp,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                delta != null -> Text(
-                                    text = delta.first,
-                                    color = if (delta.second == Trend.UP) p.trendUp else p.trendDown,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    style = TextStyle(fontFeatureSettings = "tnum")
-                                )
-                                exercise.sets.size > 1 -> Icon(
-                                    imageVector = Icons.Rounded.RemoveCircleOutline,
-                                    contentDescription = null,
-                                    tint = p.textTertiary,
+                            Text(
+                                text = "${si + 1}",
+                                color = cs.onSurfaceVariant,
+                                fontSize = 13.sp,
+                                modifier = Modifier.width(16.dp),
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+                            val prevText = if (prevSet == null) "—" else {
+                                val pw = prevSet.p?.takeIf { it.any { c -> c > 0 } }?.joinToString("/")
+                                    ?: WU.displayStringFromStoredKg(prevSet.w, inLb).ifEmpty { "0" }
+                                val pr = prevSet.r.trim().ifEmpty { "0" }
+                                "$pw × $pr"
+                            }
+                            Text(
+                                text = prevText,
+                                color = cs.onSurfaceVariant,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.width(58.dp),
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+
+                            if (plateCfg != null) {
+                                // C5 挂片模式：展示「2/1」与自动算出的总重
+                                val plateSummary = PlateCfg.formatPlates(set.p, plateCfg.pegs)
+                                val dispTotal = WU.displayStringFromStoredKg(set.w, inLb).ifEmpty { "0" }
+                                Column(
                                     modifier = Modifier
-                                        .size(16.dp)
-                                        .clickable { onRemoveSet(si) }
+                                        .weight(1.05f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(cs.surfaceContainerHighest)
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = plateSummary,
+                                        color = cs.onSurface,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        style = TextStyle(fontFeatureSettings = "tnum")
+                                    )
+                                    Text(
+                                        text = "$dispTotal $unitLabel",
+                                        color = cs.onSurfaceVariant,
+                                        fontSize = 12.sp,
+                                        style = TextStyle(fontFeatureSettings = "tnum")
+                                    )
+                                }
+                            } else {
+                                PixelFilledNumberField(
+                                    value = weightEdit,
+                                    placeholder = prevSet?.let { WU.displayStringFromStoredKg(it.w, inLb) }.orEmpty().ifEmpty { unitLabel },
+                                    onValueChange = { raw ->
+                                        val filtered = WU.filterWeightInput(raw)
+                                        weightEdit = filtered
+                                        onUpdateSet(si, set.copy(w = WU.storedKgStringFromInput(filtered, inLb)))
+                                    },
+                                    onDone = { onDoneEditingSet(si, set) },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                                    modifier = Modifier.weight(1f)
                                 )
+                            }
+
+                            Text("×", color = cs.onSurfaceVariant, fontSize = 14.sp)
+
+                            PixelFilledNumberField(
+                                value = set.r,
+                                placeholder = prevSet?.r?.ifBlank { "10" } ?: "10",
+                                onValueChange = { raw -> onUpdateSet(si, set.copy(r = WU.filterRepsInput(raw))) },
+                                onDone = { onDoneEditingSet(si, set) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
+                                modifier = Modifier.weight(0.95f)
+                            )
+
+                            Box(modifier = Modifier.width(52.dp), contentAlignment = Alignment.CenterEnd) {
+                                when {
+                                    showPR -> Text("PR", color = p.trendUp, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    delta != null -> Text(
+                                        text = delta.first,
+                                        color = if (delta.second == Trend.UP) p.trendUp else p.trendDown,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        style = TextStyle(fontFeatureSettings = "tnum")
+                                    )
+                                    exercise.sets.size > 1 -> Icon(
+                                        Icons.Rounded.RemoveCircleOutline,
+                                        contentDescription = null,
+                                        tint = cs.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp).clickable { onRemoveSet(si) }
+                                    )
+                                }
+                            }
+                        }
+
+                        // C5 每根挂杆的 − 片数 + 微调行
+                        if (plateCfg != null) {
+                            val labels = plateCfg.pegLabels(isZh)
+                            val curPlates = List(plateCfg.pegs.coerceIn(1, 3)) { k ->
+                                (set.p?.getOrNull(k) ?: 0).coerceAtLeast(0)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(start = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                labels.forEachIndexed { pegIdx, lbl ->
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(CircleShape)
+                                            .background(cs.surfaceContainerHighest)
+                                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = DeltaCalc.MINUS,
+                                            color = cs.primary,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clickable {
+                                                    Haptics.tap(view)
+                                                    val next = curPlates.toMutableList()
+                                                    next[pegIdx] = (next[pegIdx] - 1).coerceAtLeast(0)
+                                                    onUpdateSet(si, set.copy(p = next, w = WU.storeKgString(plateCfg.total(next))))
+                                                }
+                                                .padding(horizontal = 6.dp)
+                                        )
+                                        Text(
+                                            text = "$lbl ${curPlates[pegIdx]}",
+                                            color = cs.onSurface,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            style = TextStyle(fontFeatureSettings = "tnum")
+                                        )
+                                        Text(
+                                            text = "+",
+                                            color = cs.primary,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clickable {
+                                                    Haptics.tap(view)
+                                                    val next = curPlates.toMutableList()
+                                                    next[pegIdx] = next[pegIdx] + 1
+                                                    onUpdateSet(si, set.copy(p = next, w = WU.storeKgString(plateCfg.total(next))))
+                                                }
+                                                .padding(horizontal = 6.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (isZh) "+ 加一组" else "+ Add Set",
-                    color = p.accent,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(onClick = onAddSet)
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                // Tonal 按钮「加一组」
+                PixelTonalButton(
+                    text = if (isZh) "加一组" else "Add Set",
+                    icon = Icons.Rounded.Add,
+                    height = 38.dp,
+                    onClick = onAddSet
                 )
 
-                // 快捷追加组内暂停 "+ 10+5"
                 val lastIdx = exercise.sets.lastIndex
                 if (lastIdx >= 0) {
                     val lastSet = exercise.sets[lastIdx]
-                    Text(
-                        text = if (isZh) "+ 组内暂停" else "+ Rest-Pause",
-                        color = Color(0xFFFF9F0A),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable {
-                                if (lastSet.r.isNotBlank() && !lastSet.r.endsWith("+")) {
-                                    onUpdateSet(lastIdx, lastSet.copy(r = lastSet.r + "+"))
-                                }
+                    TextButton(
+                        onClick = {
+                            Haptics.tap(view)
+                            if (lastSet.r.isNotBlank() && !lastSet.r.endsWith("+")) {
+                                onUpdateSet(lastIdx, lastSet.copy(r = lastSet.r + "+"))
                             }
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
-                    )
+                        }
+                    ) {
+                        Text(
+                            text = if (isZh) "+ 组内暂停" else "+ Rest-Pause",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
         }
     }
 }
 
+/**
+ * C5 按片记录配置弹窗（开关 + 挂杆数 1-3 + 每片重量 WU.plateWeights + 器械自重步进 2.5）
+ */
 @Composable
-private fun CompactNumberField(
-    value: String,
-    placeholder: String,
-    onValueChange: (String) -> Unit,
-    onDone: () -> Unit,
-    modifier: Modifier = Modifier,
-    allowPlus: Boolean = false
+private fun PlateConfigDialog(
+    exerciseName: String,
+    inLb: Boolean,
+    existing: PlateCfg?,
+    onDismiss: () -> Unit,
+    onSave: (PlateCfg?) -> Unit
 ) {
-    val p = LocalXtPalette.current
-    Box(
-        modifier = modifier
-            .height(42.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(p.inputBg)
-            .border(0.5.dp, p.inputBorder, RoundedCornerShape(14.dp))
-            .padding(horizontal = 8.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        if (value.isEmpty()) {
-            Text(
-                text = placeholder,
-                color = p.textTertiary,
-                fontSize = 15.sp,
-                textAlign = TextAlign.Center,
-                maxLines = 1
-            )
-        }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            singleLine = true,
-            textStyle = TextStyle(
-                color = p.textPrimary,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center,
-                fontFeatureSettings = "tnum"
-            ),
-            cursorBrush = SolidColor(p.accent),
-            keyboardOptions = KeyboardOptions(
-                keyboardType = if (allowPlus) KeyboardType.Text else KeyboardType.Decimal,
-                imeAction = ImeAction.Done
-            ),
-            keyboardActions = KeyboardActions(onDone = { onDone() }),
-            modifier = Modifier.fillMaxWidth()
-        )
+    val isZh = LocalIsChinese.current
+    val cs = MaterialTheme.colorScheme
+    val unit = if (inLb) "lb" else "kg"
+    val plateOptionsDisp = WU.plateWeights(inLb)
+
+    var enabled by remember { mutableStateOf(existing != null) }
+    var pegs by remember { mutableIntStateOf(existing?.pegs ?: 2) }
+    var plateWeightDisp by remember {
+        mutableDoubleStateOf(existing?.let { WU.display(it.kg, inLb) } ?: if (inLb) 45.0 else 20.0)
     }
+    var baseWeightDisp by remember {
+        mutableDoubleStateOf(existing?.let { WU.display(it.base, inLb) } ?: 0.0)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isZh) "按片记录 · $exerciseName" else "Plate Mode · $exerciseName") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(if (isZh) "开启挂片模式" else "Enable Plate Mode", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Switch(checked = enabled, onCheckedChange = { enabled = it })
+                }
+
+                if (enabled) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(if (isZh) "挂杆数量" else "Pegs", color = cs.onSurfaceVariant, fontSize = 13.sp)
+                        PixelSegmentedRow(
+                            options = listOf(
+                                if (isZh) "1 杆 (片)" else "1 (Plate)",
+                                if (isZh) "2 杆 (上/下)" else "2 (T/B)",
+                                if (isZh) "3 杆 (上/中/下)" else "3 (T/M/B)"
+                            ),
+                            selectedIndex = (pegs - 1).coerceIn(0, 2),
+                            onSelect = { pegs = it + 1 }
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(if (isZh) "每片重量 ($unit)" else "Plate Weight ($unit)", color = cs.onSurfaceVariant, fontSize = 13.sp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            plateOptionsDisp.forEach { w ->
+                                PixelFilterChip(
+                                    text = "${WU.fmtNum(w)}$unit",
+                                    selected = abs(plateWeightDisp - w) < 0.05,
+                                    onClick = { plateWeightDisp = w }
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(if (isZh) "器械自重" else "Base Weight", color = cs.onSurfaceVariant, fontSize = 13.sp)
+                            Text(
+                                text = "${WU.fmtNum(baseWeightDisp)} $unit",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PixelTonalButton(text = "${DeltaCalc.MINUS}2.5", height = 36.dp, onClick = {
+                                baseWeightDisp = (baseWeightDisp - 2.5).coerceAtLeast(0.0)
+                            })
+                            PixelTonalButton(text = "+2.5", height = 36.dp, onClick = {
+                                baseWeightDisp += 2.5
+                            })
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                if (!enabled) {
+                    onSave(null)
+                } else {
+                    onSave(
+                        PlateCfg(
+                            pegs = pegs.coerceIn(1, 3),
+                            kg = WU.round2HalfUp(WU.toKg(plateWeightDisp, fromLb = inLb)),
+                            base = WU.round2HalfUp(WU.toKg(baseWeightDisp, fromLb = inLb))
+                        )
+                    )
+                }
+            }) { Text(if (isZh) "保存" else "Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(if (isZh) "取消" else "Cancel") }
+        }
+    )
 }
 
 /**
- * 底部悬浮组间休息条（5 个预设 [60, 90, 120, 180, 300]，支持点击开跑 / 横滑仅切预设，最后 10 秒变红）
+ * Pixel M3 primaryContainer 组间休息胶囊条（含 1分 / 1:30 / 2分 / 3分 / 5分 与 −15 / +15 / 跳过）
  */
 @Composable
 fun RestTimerBar(
@@ -772,20 +1262,17 @@ fun RestTimerBar(
     modifier: Modifier = Modifier
 ) {
     val isZh = LocalIsChinese.current
+    val cs = MaterialTheme.colorScheme
     val presets = listOf(60, 90, 120, 180, 300)
-    val bgBrush = if (timerState.urgent) {
-        Brush.horizontalGradient(listOf(Color(0xFFFF3B30), Color(0xFFD6246E)))
-    } else {
-        Brush.horizontalGradient(listOf(Color(0xFF282B36), Color(0xFF1A1D26)))
-    }
+    val bg = if (timerState.urgent) cs.error else cs.primaryContainer
+    val fg = if (timerState.urgent) Color.White else cs.onPrimaryContainer
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(bgBrush)
-            .border(0.75.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(22.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .clip(CircleShape)
+            .background(bg)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
         if (timerState.running) {
             Row(
@@ -796,31 +1283,22 @@ fun RestTimerBar(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = timerState.formatted,
-                        color = Color.White,
-                        fontSize = 24.sp,
+                        color = fg,
+                        fontSize = 22.sp,
                         fontWeight = FontWeight.ExtraBold,
                         style = TextStyle(fontFeatureSettings = "tnum")
                     )
                     Text(
                         text = if (timerState.urgent) (if (isZh) "准备下一组" else "Get Ready")
                         else (if (isZh) "休息" else "Rest"),
-                        color = Color.White.copy(alpha = 0.78f),
+                        color = fg.copy(alpha = 0.82f),
                         fontSize = 13.sp
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    RestSmallChip("${DeltaCalc.MINUS}15") { onAdjust(-15) }
-                    RestSmallChip("+15") { onAdjust(15) }
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.2f))
-                            .clickable(onClick = onStop),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                    }
+                    RestActionPill("${DeltaCalc.MINUS}15", fg) { onAdjust(-15) }
+                    RestActionPill("+15", fg) { onAdjust(15) }
+                    RestActionPill(if (isZh) "跳过" else "Skip", fg) { onStop() }
                 }
             }
         } else {
@@ -850,11 +1328,11 @@ fun RestTimerBar(
             ) {
                 Text(
                     text = if (isZh) "休息" else "Rest",
-                    color = Color.White.copy(alpha = 0.8f),
+                    color = fg,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.SemiBold
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     presets.forEach { sec ->
                         val active = sec == selectedPresetSec
                         val label = when (sec) {
@@ -867,13 +1345,13 @@ fun RestTimerBar(
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(if (active) Color(0xFFF43F6E) else Color.White.copy(alpha = 0.16f))
+                                .background(if (active) cs.primary else fg.copy(alpha = 0.12f))
                                 .clickable { onStart(sec) }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .padding(horizontal = 9.dp, vertical = 6.dp)
                         ) {
                             Text(
                                 text = label,
-                                color = Color.White,
+                                color = if (active) cs.onPrimary else fg,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 style = TextStyle(fontFeatureSettings = "tnum")
@@ -887,15 +1365,15 @@ fun RestTimerBar(
 }
 
 @Composable
-private fun RestSmallChip(label: String, onClick: () -> Unit) {
+private fun RestActionPill(label: String, fg: Color, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.2f))
+            .background(fg.copy(alpha = 0.14f))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
-        Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Text(label, color = fg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -909,7 +1387,7 @@ private fun ExercisePickerModal(
     onPick: (String) -> Unit,
     onInspectInfo: (ExerciseInfo) -> Unit
 ) {
-    val p = LocalXtPalette.current
+    val cs = MaterialTheme.colorScheme
     val isZh = LocalIsChinese.current
     var query by remember { mutableStateOf("") }
     var filterPart by remember { mutableStateOf(selectedParts.firstOrNull() ?: "全部") }
@@ -931,10 +1409,7 @@ private fun ExercisePickerModal(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = p.card
-    ) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = cs.surfaceContainerLow) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -945,12 +1420,11 @@ private fun ExercisePickerModal(
         ) {
             Text(
                 text = if (isZh) "选择或输入动作" else "Add Exercise",
-                color = p.textPrimary,
+                color = cs.onSurface,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold
             )
 
-            // 搜索框 + 自定义添加
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = query,
@@ -969,16 +1443,13 @@ private fun ExercisePickerModal(
                 }
             }
 
-            // 部位过滤条
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 (listOf("全部") + Parts.all).forEach { part ->
                     val label = if (part == "全部") (if (isZh) "全部" else "All") else DataVocab.partLabel(part, isZh)
-                    GlassPillButton(
+                    PixelFilterChip(
                         text = label,
                         selected = filterPart == part,
                         onClick = { filterPart = part }
@@ -986,10 +1457,7 @@ private fun ExercisePickerModal(
                 }
             }
 
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
+            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 items(filtered) { name ->
                     val info = ExerciseLib.find(name)
                     val already = name in existingNames
@@ -1005,7 +1473,7 @@ private fun ExercisePickerModal(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = DataVocab.exerciseDisplayName(name, isZh),
-                                color = if (already) p.textSecondary else p.textPrimary,
+                                color = if (already) cs.onSurfaceVariant else cs.onSurface,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Medium
                             )
@@ -1013,14 +1481,14 @@ private fun ExercisePickerModal(
                             if (part != null) {
                                 Text(
                                     text = DataVocab.partLabel(part, isZh) + (info?.let { " · ${it.equipment(isZh)}" } ?: ""),
-                                    color = p.textSecondary,
+                                    color = cs.onSurfaceVariant,
                                     fontSize = 12.sp
                                 )
                             }
                         }
                         if (info != null) {
                             IconButton(onClick = { onInspectInfo(info) }) {
-                                Icon(Icons.Rounded.Info, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Info, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
                             }
                         }
                     }

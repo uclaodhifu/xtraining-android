@@ -317,7 +317,32 @@ data class PlateCfg(
     val kg: Double = 20.0,
     val base: Double = 0.0
 ) {
-    fun total(plates: List<Int>): Double = base + plates.sum() * kg
+    /** 总重（内部以 kg 计算与存储）：自重 + 各挂杆片数之和 × 每片重量 */
+    fun total(plates: List<Int>): Double = WU.round2HalfUp(base + plates.sumOf { it.coerceAtLeast(0) } * kg)
+
+    fun pegLabels(isChinese: Boolean): List<String> = when (pegs.coerceIn(1, 3)) {
+        1 -> listOf(if (isChinese) "片" else "Plate")
+        2 -> listOf(if (isChinese) "上" else "Top", if (isChinese) "下" else "Bottom")
+        3 -> listOf(if (isChinese) "上" else "Top", if (isChinese) "中" else "Mid", if (isChinese) "下" else "Bottom")
+        else -> (1..pegs).map { "$it" }
+    }
+
+    companion object {
+        fun formatPlates(plates: List<Int>?, pegs: Int): String {
+            val count = pegs.coerceIn(1, 3)
+            val normalized = List(count) { i -> (plates?.getOrNull(i) ?: 0).coerceAtLeast(0) }
+            return normalized.joinToString("/")
+        }
+    }
+}
+
+/** 拖动排序动作列表的纯函数（保证不越界且顺序稳定） */
+fun <T> List<T>.moveItem(fromIndex: Int, toIndex: Int): List<T> {
+    if (fromIndex == toIndex || fromIndex !in indices || toIndex !in indices) return this
+    val mutable = toMutableList()
+    val item = mutable.removeAt(fromIndex)
+    mutable.add(toIndex, item)
+    return mutable
 }
 
 @Serializable

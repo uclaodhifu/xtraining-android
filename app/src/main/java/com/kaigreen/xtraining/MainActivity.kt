@@ -1,8 +1,11 @@
 package com.kaigreen.xtraining
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -10,8 +13,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
+import androidx.core.app.ActivityCompat
 import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.kaigreen.xtraining.data.HealthConnectionState
 import com.kaigreen.xtraining.model.Day
 import com.kaigreen.xtraining.ui.RootScreen
 import com.kaigreen.xtraining.ui.XTrainingViewModel
@@ -34,11 +39,39 @@ class MainActivity : ComponentActivity() {
                 ActivityResultContracts.RequestPermission()
             ) { /* 拒绝也不闪退 */ }
 
-            // Health Connect 权限申请（未安装 Health Connect 时安全降级，不崩溃）
+            // Android 10+ 健身运动权限申请（用于国行手机硬件 TYPE_STEP_COUNTER 计步）
+            val activityRecognitionLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                if (granted) {
+                    viewModel.refreshHealthAndSampleSteps()
+                } else {
+                    val canAskAgain = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        ActivityCompat.shouldShowRequestPermissionRationale(
+                            this,
+                            Manifest.permission.ACTIVITY_RECOGNITION
+                        )
+                    } else true
+                    if (!canAskAgain) {
+                        viewModel.showToast(
+                            if (isZh) "请在系统设置中允许「健身运动」权限以记录步数"
+                            else "Allow Physical Activity in Settings to count steps"
+                        )
+                        openAppSettings()
+                    } else {
+                        viewModel.showToast(
+                            if (isZh) "未授予健身运动权限，无法读取手机步数"
+                            else "Physical Activity permission denied"
+                        )
+                    }
+                }
+            }
+
+            // Health Connect 权限申请（未安装 Health Connect 时安全降级到手机计步器）
             val healthLauncher = rememberLauncherForActivityResult(
                 PermissionController.createRequestPermissionResultContract()
             ) {
-                viewModel.refreshHealth()
+                viewModel.refreshHealthAndSampleSteps()
             }
 
             // SAF 导出 JSON 备份文件
@@ -80,6 +113,34 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            fun handleTapHealthData() {
+                val repo = viewModel.healthRepo
+                // 1. 若手机支持硬件计步且尚未授予健身运动权限，优先拉起系统授权（兼容所有国行手机）
+                if (repo.isStepSensorSupported() && !repo.isActivityRecognitionGranted() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    activityRecognitionLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+                    return
+                }
+                // 2. 若本机安装了 Health Connect 且尚未连接，引导授权 Health Connect
+                if (repo.isSdkAvailable() && state.health.state != HealthConnectionState.CONNECTED) {
+                    runCatching { healthLauncher.launch(repo.requiredPermissions) }
+                        .onFailure { viewModel.refreshHealthAndSampleSteps() }
+                    return
+                }
+                // 3. 已启用手机计步或 Health Connect 时刷新一次步数采样
+                if (state.health.state == HealthConnectionState.PHONE_SENSOR) {
+                    viewModel.refreshHealthAndSampleSteps()
+                    viewModel.showToast(if (isZh) "手机计步已刷新" else "Phone steps refreshed")
+                } else if (state.health.state == HealthConnectionState.CONNECTED) {
+                    viewModel.refreshHealthAndSampleSteps()
+                    viewModel.showToast(if (isZh) "Health Connect 数据已刷新" else "Health Connect refreshed")
+                } else {
+                    viewModel.showToast(
+                        if (isZh) "本机不支持计步传感器，睡眠和静息心率可手动记录"
+                        else "No step sensor on device; sleep & RHR can be logged manually"
+                    )
+                }
+            }
+
             XTrainingTheme(
                 appearance = state.settings.appearance,
                 skin = state.settings.skin
@@ -91,11 +152,16 @@ class MainActivity : ComponentActivity() {
                     onSelectCycleDay = viewModel::selectCycleStepAsToday,
                     onToggleRest = viewModel::toggleTodayRest,
                     onFinishToday = { viewModel.setTodayDone(true) },
-                    onPrepareDraft = { viewModel.prepareDraftForToday() },
-                    onEditWorkout = viewModel::editWorkout,
+                    onOpenNewOrTodayLogSheet = { viewModel.openNewOrTodayWorkoutSheet() },
+                    onEditWorkout = viewModel::openExistingWorkoutSheet,
+                    onDismissLogSheet = viewModel::dismissLogSheet,
+                    onSaveAndCloseLogSheet = viewModel::saveAndCloseLogSheet,
+                    onDeleteWorkout = viewModel::deleteWorkout,
+                    onClearRestoredDraft = viewModel::clearRestoredDraft,
                     onUpdateDraft = viewModel::updateDraft,
-                    onSaveDraft = viewModel::saveDraft,
                     onSetExerciseUnit = viewModel::setExerciseUnit,
+                    onSetPlateConfig = viewModel::setPlateConfig,
+                    onSetExerciseTarget = viewModel::setExerciseTarget,
                     onTriggerAutoRest = viewModel::triggerAutoRestIfEligible,
                     onStartRest = { sec, ex ->
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -120,6 +186,7 @@ class MainActivity : ComponentActivity() {
                     onToggleSupplement = viewModel::toggleSupplementTaken,
                     onToggleFollowRace = viewModel::toggleFollowRace,
                     onRefreshLive = viewModel::refreshLiveStatus,
+                    onRefreshDouyinRank = viewModel::refreshDouyinRank,
                     onUpdateNickname = viewModel::updateNickname,
                     onSetGlobalLb = viewModel::setGlobalLb,
                     onSetPerExerciseUnit = viewModel::setPerExerciseUnit,
@@ -133,14 +200,12 @@ class MainActivity : ComponentActivity() {
                         }
                         viewModel.setReminder(enabled, hour, min)
                     },
-                    onConnectHealth = {
-                        if (viewModel.healthRepo.isSdkAvailable()) {
-                            runCatching { healthLauncher.launch(viewModel.healthRepo.requiredPermissions) }
-                                .onFailure { viewModel.showToast(if (isZh) "无法打开 Health Connect" else "Health Connect unavailable") }
-                        } else {
-                            viewModel.showToast(if (isZh) "本机未安装 Health Connect，卡片保持离线显示" else "Health Connect is not installed")
-                        }
-                    },
+                    onTapHealthData = ::handleTapHealthData,
+                    onSaveManualSleep = viewModel::saveManualSleep,
+                    onDeleteManualSleep = viewModel::deleteManualSleep,
+                    onSaveManualRhr = { bpm -> viewModel.saveManualRhr(bpm) },
+                    onMarkXiaomiStepTipShown = viewModel::markXiaomiStepTipShown,
+                    onOpenAppSettings = ::openAppSettings,
                     onExportBackupFile = {
                         exportLauncher.launch("xtraining-backup-${Day.today}.json")
                     },
@@ -159,6 +224,8 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     },
+                    onClearData = viewModel::clearSelectedData,
+                    onRestoreClearedData = viewModel::restoreClearedData,
                     onClearToast = viewModel::clearToast
                 )
             }
@@ -167,6 +234,22 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        viewModel.refreshHealth()
+        viewModel.refreshHealthAndSampleSteps()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // C1: App 切后台立即原子保存未完成草稿，防止被系统杀进程丢失
+        viewModel.flushDraftImmediately()
+    }
+
+    private fun openAppSettings() {
+        runCatching {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", packageName, null)
+                }
+            )
+        }
     }
 }

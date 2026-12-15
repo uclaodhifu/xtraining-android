@@ -2,6 +2,8 @@ package com.kaigreen.xtraining.data
 
 import android.content.Context
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.kaigreen.xtraining.model.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -51,6 +53,29 @@ data class IntakeLogEntity(
     val status: String
 )
 
+/** v1.1 国行手机计步器硬件传感器采样表（仅保留近 60 天） */
+@Entity(tableName = "step_samples")
+data class StepSampleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val epochMs: Long,
+    val counter: Float
+)
+
+/** v1.1 手动记录睡眠表（不进 iOS 备份 JSON） */
+@Entity(tableName = "manual_sleep")
+data class ManualSleepEntity(
+    @PrimaryKey val day: String,
+    val startEpochMs: Long,
+    val endEpochMs: Long
+)
+
+/** v1.1 手动记录静息心率表（不进 iOS 备份 JSON） */
+@Entity(tableName = "manual_rhr")
+data class ManualRhrEntity(
+    @PrimaryKey val day: String,
+    val bpm: Int
+)
+
 @Dao
 interface XTrainingDao {
     @Query("SELECT * FROM workouts ORDER BY date DESC, createdAt DESC")
@@ -86,6 +111,9 @@ interface XTrainingDao {
 
     @Query("DELETE FROM weights WHERE date = :date")
     suspend fun deleteWeight(date: String)
+
+    @Query("DELETE FROM weights")
+    suspend fun clearWeights()
 
     // Foods
     @Query("SELECT * FROM foods ORDER BY name ASC")
@@ -132,6 +160,45 @@ interface XTrainingDao {
 
     @Query("DELETE FROM intake_logs WHERE date = :date AND supplementId = :suppId")
     suspend fun deleteIntakeLog(date: String, suppId: String)
+
+    // Step Samples (Phone sensor)
+    @Query("SELECT * FROM step_samples ORDER BY epochMs ASC")
+    fun observeStepSamples(): Flow<List<StepSampleEntity>>
+
+    @Query("SELECT * FROM step_samples ORDER BY epochMs ASC")
+    suspend fun getAllStepSamples(): List<StepSampleEntity>
+
+    @Insert
+    suspend fun insertStepSample(sample: StepSampleEntity)
+
+    @Query("DELETE FROM step_samples WHERE epochMs < :cutoffMs")
+    suspend fun pruneStepSamplesOlderThan(cutoffMs: Long)
+
+    // Manual Sleep
+    @Query("SELECT * FROM manual_sleep ORDER BY day ASC")
+    fun observeManualSleeps(): Flow<List<ManualSleepEntity>>
+
+    @Query("SELECT * FROM manual_sleep ORDER BY day ASC")
+    suspend fun getAllManualSleeps(): List<ManualSleepEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertManualSleep(entity: ManualSleepEntity)
+
+    @Query("DELETE FROM manual_sleep WHERE day = :day")
+    suspend fun deleteManualSleep(day: String)
+
+    // Manual Resting Heart Rate
+    @Query("SELECT * FROM manual_rhr ORDER BY day ASC")
+    fun observeManualRhr(): Flow<List<ManualRhrEntity>>
+
+    @Query("SELECT * FROM manual_rhr ORDER BY day ASC")
+    suspend fun getAllManualRhr(): List<ManualRhrEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertManualRhr(entity: ManualRhrEntity)
+
+    @Query("DELETE FROM manual_rhr WHERE day = :day")
+    suspend fun deleteManualRhr(day: String)
 }
 
 @Database(
@@ -141,10 +208,13 @@ interface XTrainingDao {
         FoodEntity::class,
         MealEntryEntity::class,
         SupplementEntity::class,
-        IntakeLogEntity::class
+        IntakeLogEntity::class,
+        StepSampleEntity::class,
+        ManualSleepEntity::class,
+        ManualRhrEntity::class
     ],
-    version = 1,
-    exportSchema = false
+    version = 2,
+    exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): XTrainingDao
@@ -159,13 +229,50 @@ abstract class AppDatabase : RoomDatabase() {
             explicitNulls = false
         }
 
+        /** 正式迁移 v1 -> v2：无损保留所有旧训练、体重、饮食与补剂数据，新增国行健康数据 3 张表 */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `step_samples` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `epochMs` INTEGER NOT NULL,
+                        `counter` REAL NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `manual_sleep` (
+                        `day` TEXT NOT NULL,
+                        `startEpochMs` INTEGER NOT NULL,
+                        `endEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`day`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `manual_rhr` (
+                        `day` TEXT NOT NULL,
+                        `bpm` INTEGER NOT NULL,
+                        PRIMARY KEY(`day`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "xtraining.db"
-                ).fallbackToDestructiveMigration().build().also { instance = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { instance = it }
             }
     }
 }
