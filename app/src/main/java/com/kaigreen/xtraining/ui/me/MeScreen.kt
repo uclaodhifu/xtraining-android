@@ -740,6 +740,31 @@ fun ClearDataBottomSheet(
     onClearData: (Boolean, Boolean, Boolean, (ClearDataUndoSnapshot) -> Unit) -> Unit,
     onRestoreClearedData: (ClearDataUndoSnapshot) -> Unit
 ) {
+    val cs = MaterialTheme.colorScheme
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = cs.surfaceContainerLow
+    ) {
+        ClearDataSheetContent(
+            workoutCount = workoutCount,
+            weightCount = weightCount,
+            onDismiss = onDismiss,
+            onExportBackupFile = onExportBackupFile,
+            onClearData = onClearData,
+            onRestoreClearedData = onRestoreClearedData
+        )
+    }
+}
+
+@Composable
+fun ClearDataSheetContent(
+    workoutCount: Int,
+    weightCount: Int,
+    onDismiss: () -> Unit,
+    onExportBackupFile: () -> Unit,
+    onClearData: (Boolean, Boolean, Boolean, (ClearDataUndoSnapshot) -> Unit) -> Unit,
+    onRestoreClearedData: (ClearDataUndoSnapshot) -> Unit
+) {
     val p = LocalXtPalette.current
     val cs = MaterialTheme.colorScheme
     val isZh = LocalIsChinese.current
@@ -751,125 +776,120 @@ fun ClearDataBottomSheet(
     var showConfirm by remember { mutableStateOf(false) }
     var undoSnapshot by remember { mutableStateOf<ClearDataUndoSnapshot?>(null) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = cs.surfaceContainerLow
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (isZh) "清空数据" else "Clear Data",
-                    color = cs.onSurface,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                TextButton(onClick = onDismiss) {
-                    Text(if (undoSnapshot == null) (if (isZh) "取消" else "Cancel") else (if (isZh) "完成" else "Done"))
-                }
+            Text(
+                text = if (isZh) "清空数据" else "Clear Data",
+                color = cs.onSurface,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold
+            )
+            TextButton(onClick = onDismiss) {
+                Text(if (undoSnapshot == null) (if (isZh) "取消" else "Cancel") else (if (isZh) "完成" else "Done"))
             }
+        }
 
-            if (undoSnapshot != null) {
-                GlassCard(cornerRadius = 22.dp, padding = 16.dp) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = p.trendUp, modifier = Modifier.size(22.dp))
-                        Text(
-                            text = if (isZh) "已清空所选记录" else "Selected data cleared",
-                            color = cs.onSurface,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    PixelTonalButton(
-                        text = if (isZh) "撤销，恢复记录" else "Undo & Restore Records",
-                        icon = Icons.Rounded.Undo,
-                        height = 46.dp,
-                        onClick = {
-                            Haptics.success(view)
-                            undoSnapshot?.let { onRestoreClearedData(it) }
-                            undoSnapshot = null
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                Text(
-                    text = if (isZh) "关闭此面板后将无法撤销，请确认后再关闭。" else "You won't be able to undo after closing this sheet.",
-                    color = cs.onSurfaceVariant,
-                    fontSize = 12.sp
-                )
-            } else {
-                // 勾选要清空的数据类型
-                GlassCard(cornerRadius = 22.dp, padding = 12.dp) {
-                    ClearCheckboxRow(
-                        label = if (isZh) "训练记录 ($workoutCount)" else "Workouts ($workoutCount)",
-                        checked = clearWorkouts,
-                        onToggle = { clearWorkouts = it }
-                    )
-                    GlassDivider(modifier = Modifier.padding(vertical = 4.dp))
-                    ClearCheckboxRow(
-                        label = if (isZh) "体重 ($weightCount)" else "Body Weight ($weightCount)",
-                        checked = clearWeights,
-                        onToggle = { clearWeights = it }
-                    )
-                    GlassDivider(modifier = Modifier.padding(vertical = 4.dp))
-                    ClearCheckboxRow(
-                        label = if (isZh) "打卡与休息日" else "Check-Ins & Rest Days",
-                        checked = clearDays,
-                        onToggle = { clearDays = it }
-                    )
-                }
-
-                // 导出备份提示
-                GlassCard(cornerRadius = 22.dp, padding = 14.dp, surfaceColor = cs.secondaryContainer.copy(alpha = 0.55f)) {
+        if (undoSnapshot != null) {
+            GlassCard(cornerRadius = 22.dp, padding = 16.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = p.trendUp, modifier = Modifier.size(22.dp))
                     Text(
-                        text = if (isZh) "建议先导出备份，清空后也可随时重新导入。"
-                        else "Export a backup first (recommended). You can re-import anytime.",
-                        color = cs.onSecondaryContainer,
-                        fontSize = 13.sp
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    PixelOutlinedButton(
-                        text = if (isZh) "导出备份 JSON" else "Export Backup JSON",
-                        icon = Icons.Rounded.FileUpload,
-                        height = 42.dp,
-                        onClick = {
-                            Haptics.tap(view)
-                            onExportBackupFile()
-                        },
-                        modifier = Modifier.fillMaxWidth()
+                        text = if (isZh) "已清空所选记录" else "Selected data cleared",
+                        color = cs.onSurface,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
-
-                Button(
+                Spacer(Modifier.height(12.dp))
+                PixelTonalButton(
+                    text = if (isZh) "撤销，恢复记录" else "Undo & Restore Records",
+                    icon = Icons.Rounded.Undo,
+                    height = 46.dp,
                     onClick = {
-                        Haptics.warning(view)
-                        showConfirm = true
+                        Haptics.success(view)
+                        undoSnapshot?.let { onRestoreClearedData(it) }
+                        undoSnapshot = null
                     },
-                    enabled = clearWorkouts || clearWeights || clearDays,
-                    colors = ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError),
-                    shape = CircleShape,
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                ) {
-                    Text(if (isZh) "清空所选数据" else "Clear Selected Data", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                }
-
-                Text(
-                    text = if (isZh) "清空后在关闭此面板前可点「撤销，恢复记录」；关闭后将无法撤销。"
-                    else "After clearing, you can undo before closing this sheet. Once closed, it cannot be undone.",
-                    color = cs.onSurfaceVariant,
-                    fontSize = 12.sp
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
+            Text(
+                text = if (isZh) "关闭此面板后将无法撤销，请确认后再关闭。" else "You won't be able to undo after closing this sheet.",
+                color = cs.onSurfaceVariant,
+                fontSize = 12.sp
+            )
+        } else {
+            // 勾选要清空的数据类型
+            GlassCard(cornerRadius = 22.dp, padding = 12.dp) {
+                ClearCheckboxRow(
+                    label = if (isZh) "训练记录 ($workoutCount)" else "Workouts ($workoutCount)",
+                    checked = clearWorkouts,
+                    onToggle = { clearWorkouts = it }
+                )
+                GlassDivider(modifier = Modifier.padding(vertical = 4.dp))
+                ClearCheckboxRow(
+                    label = if (isZh) "体重 ($weightCount)" else "Body Weight ($weightCount)",
+                    checked = clearWeights,
+                    onToggle = { clearWeights = it }
+                )
+                GlassDivider(modifier = Modifier.padding(vertical = 4.dp))
+                ClearCheckboxRow(
+                    label = if (isZh) "打卡与休息日" else "Check-Ins & Rest Days",
+                    checked = clearDays,
+                    onToggle = { clearDays = it }
+                )
+            }
+
+            // 导出备份提示
+            GlassCard(cornerRadius = 22.dp, padding = 14.dp, surfaceColor = cs.secondaryContainer.copy(alpha = 0.55f)) {
+                Text(
+                    text = if (isZh) "建议先导出备份，清空后也可随时重新导入。"
+                    else "Export a backup first (recommended). You can re-import anytime.",
+                    color = cs.onSecondaryContainer,
+                    fontSize = 13.sp
+                )
+                Spacer(Modifier.height(10.dp))
+                PixelOutlinedButton(
+                    text = if (isZh) "导出备份 JSON" else "Export Backup JSON",
+                    icon = Icons.Rounded.FileUpload,
+                    height = 42.dp,
+                    onClick = {
+                        Haptics.tap(view)
+                        onExportBackupFile()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Button(
+                onClick = {
+                    Haptics.warning(view)
+                    showConfirm = true
+                },
+                enabled = clearWorkouts || clearWeights || clearDays,
+                colors = ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError),
+                shape = CircleShape,
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) {
+                Text(if (isZh) "清空所选数据" else "Clear Selected Data", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+
+            Text(
+                text = if (isZh) "清空后在关闭此面板前可点「撤销，恢复记录」；关闭后将无法撤销。"
+                else "After clearing, you can undo before closing this sheet. Once closed, it cannot be undone.",
+                color = cs.onSurfaceVariant,
+                fontSize = 12.sp
+            )
         }
     }
 
