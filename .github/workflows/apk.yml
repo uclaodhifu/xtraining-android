@@ -61,8 +61,10 @@ jobs:
           echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/xtraining-release.jks"
           keytool -list -keystore "$RUNNER_TEMP/xtraining-release.jks" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS"
 
-      - name: Run Release Unit Tests
-        run: ./gradlew testReleaseUnitTest --stacktrace
+      - name: Run Unit & Room Migration Tests
+        run: |
+          ./gradlew testReleaseUnitTest --stacktrace
+          ./gradlew testDebugUnitTest --tests "com.kaigreen.xtraining.DatabaseMigrationTest" --stacktrace
 
       - name: Build Signed Release APK
         env:
