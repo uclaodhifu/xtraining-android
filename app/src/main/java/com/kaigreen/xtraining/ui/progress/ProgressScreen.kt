@@ -437,8 +437,8 @@ private fun StrengthOverloadTab(
                     startAtZero = true,
                     targetValue = if (chartMetric == 0) targetDisplay else null,
                     targetLabel = if (chartMetric == 0 && targetDisplay != null) {
-                        if (isZh) "目标 ${WU.fmtNum(targetDisplay)}$activeUnit · 已达标${hitCount}次"
-                        else "Target ${WU.fmtNum(targetDisplay)}$activeUnit · Hit ${hitCount}x"
+                        if (isZh) "目标 ${WU.fmtNum(targetDisplay)}$activeUnit"
+                        else "Target ${WU.fmtNum(targetDisplay)}$activeUnit"
                     } else null,
                     lineColor = cs.primary,
                     hitColor = p.trendUp,
@@ -1208,20 +1208,20 @@ fun PixelTrendChart(
             }
         }
 
-        // 3. 目标虚线（C8）
-        if (targetValue != null && targetValue > 0.0) {
-            val ty = yFor(targetValue)
+        // 3. 目标虚线（C8：标签对齐左侧上方，贴近目标线的数据点数值自动避让到圆点下方，杜绝文字重叠）
+        val targetLineY = if (targetValue != null && targetValue > 0.0) yFor(targetValue) else null
+        if (targetLineY != null) {
             drawLine(
                 color = hitColor.copy(alpha = 0.85f),
-                start = Offset(leftPad, ty),
-                end = Offset(size.width - rightPad, ty),
+                start = Offset(leftPad, targetLineY),
+                end = Offset(size.width - rightPad, targetLineY),
                 strokeWidth = 1.6.dp.toPx(),
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f)
             )
             if (!targetLabel.isNullOrBlank()) {
                 val tm = textMeasurer.measure(targetLabel, style = targetLabelStyle)
-                val tx = (size.width - rightPad - tm.size.width).coerceAtLeast(leftPad + 4.dp.toPx())
-                val tyText = (ty - tm.size.height - 3.dp.toPx()).coerceAtLeast(0f)
+                val tx = leftPad + 4.dp.toPx()
+                val tyText = (targetLineY - tm.size.height - 3.dp.toPx()).coerceAtLeast(0f)
                 drawText(textLayoutResult = tm, topLeft = Offset(tx, tyText))
             }
         }
@@ -1269,6 +1269,7 @@ fun PixelTrendChart(
                 )
             }
             val showAllValues = points.size <= 5
+            val avoidZonePx = 22.dp.toPx()
             offsets.forEachIndexed { idx, ptOffset ->
                 val v = points[idx].value
                 val reached = targetValue != null && v >= targetValue - 1e-4
@@ -1282,7 +1283,12 @@ fun PixelTrendChart(
                     val lbl = WU.fmtNum(v) + unitSuffix
                     val vm = textMeasurer.measure(lbl, style = valueLabelStyle)
                     val lx = (ptOffset.x - vm.size.width / 2f).coerceIn(leftPad, size.width - rightPad - vm.size.width)
-                    val ly = (ptOffset.y - outerR - vm.size.height - 3.dp.toPx()).coerceAtLeast(0f)
+                    val nearTargetLine = targetLineY != null && abs(ptOffset.y - targetLineY) < avoidZonePx
+                    val ly = if (nearTargetLine) {
+                        (ptOffset.y + outerR + 4.dp.toPx()).coerceAtMost(topPad + chartH - vm.size.height - 2.dp.toPx())
+                    } else {
+                        (ptOffset.y - outerR - vm.size.height - 3.dp.toPx()).coerceAtLeast(0f)
+                    }
                     drawText(textLayoutResult = vm, topLeft = Offset(lx, ly))
                 }
             }
