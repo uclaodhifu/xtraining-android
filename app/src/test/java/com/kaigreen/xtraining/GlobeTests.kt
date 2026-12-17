@@ -124,7 +124,7 @@ class GlobeTests {
     // 4. 并查集聚类 cluster：屏幕距离近的合成一组，远的不合
     @Test
     fun globeClusterMergesCloseAndSeparatesFar() {
-        val proj = GlobeProj(lon0 = 116.4, lat0 = 39.9, r = 400.0, cx = 500.0, cy = 500.0)
+        val proj = GlobeProj(lon0 = 116.4, lat0 = 39.9, r = 700.0, cx = 500.0, cy = 500.0)
         val g1 = GymInfo(id = "bj1", name = "北京朝阳A", city = "北京", lat = 39.91, lon = 116.45, week = 5)
         val g2 = GymInfo(id = "bj2", name = "北京朝阳B", city = "北京", lat = 39.92, lon = 116.46, week = 3)
         val g3 = GymInfo(id = "sh1", name = "上海静安", city = "上海", lat = 31.23, lon = 121.45, week = 9)
