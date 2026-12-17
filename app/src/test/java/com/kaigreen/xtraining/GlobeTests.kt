@@ -276,10 +276,15 @@ class GlobeTests {
     @Test
     fun deviceKeyIsStable64HexAndRegeneratesCleanly() {
         val memStorage = object : DeviceKeyStorage {
-            private var value: String? = null
-            override fun read(): String? = value
-            override fun write(key: String) { value = key }
-            override fun delete() { value = null }
+            private val map = mutableMapOf<String, String>()
+            override fun get(account: String): String? = map[account]
+            override fun set(account: String, value: String): Boolean {
+                map[account] = value
+                return true
+            }
+            override fun delete(account: String) {
+                map.remove(account)
+            }
         }
         val store = DeviceKeyStore(memStorage)
         val first = store.current()
@@ -314,9 +319,9 @@ class GlobeTests {
             exercises = listOf(Exercise(name = "卧推", sets = listOf(SetRow(w = "100", r = "5")))),
             gym = gym
         )
-        val exported = BackupCodec.exportJson(listOf(w), emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
-        val imported = BackupCodec.importJson(exported).getOrThrow()
-        assertEquals(1, imported.workouts.size)
-        assertEquals(gym, imported.workouts[0].gym)
+        val exported = BackupCodec.exportBackup(listOf(w), emptyList())
+        val imported = BackupCodec.importBackup(exported.toByteArray(Charsets.UTF_8), emptyList(), emptyList())
+        assertEquals(1, imported.mergedWorkouts.size)
+        assertEquals(gym, imported.mergedWorkouts[0].gym)
     }
 }
