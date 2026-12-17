@@ -33,7 +33,10 @@ import com.kaigreen.xtraining.data.HealthConnectionState
 import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.ui.ClearDataUndoSnapshot
 import com.kaigreen.xtraining.ui.UiState
+import com.kaigreen.xtraining.ui.globe.PixelLifterView
+import com.kaigreen.xtraining.ui.globe.shareOptionSummary
 import com.kaigreen.xtraining.ui.theme.*
+import kotlinx.coroutines.launch
 import java.time.YearMonth
 import java.util.Locale
 
@@ -68,17 +71,26 @@ fun MeScreen(
     onImportBackupFile: () -> Unit,
     onPasteBackupJson: (String) -> Unit,
     onClearData: (Boolean, Boolean, Boolean, (ClearDataUndoSnapshot) -> Unit) -> Unit,
-    onRestoreClearedData: (ClearDataUndoSnapshot) -> Unit
+    onRestoreClearedData: (ClearDataUndoSnapshot) -> Unit,
+    onOpenLifterPicker: () -> Unit = {},
+    onOpenTrainingShare: () -> Unit = {},
+    onOpenBlockedUsers: () -> Unit = {},
+    onOpenCommunityGuidelines: () -> Unit = {},
+    onDeleteGlobeData: suspend () -> Boolean = { false },
+    onShowToast: (String) -> Unit = {}
 ) {
     val p = LocalXtPalette.current
     val cs = MaterialTheme.colorScheme
     val isZh = LocalIsChinese.current
     val view = LocalView.current
+    val scope = rememberCoroutineScope()
 
     var showNicknameDialog by remember { mutableStateOf(false) }
     var showPasteDialog by remember { mutableStateOf(false) }
     var showRhrDialog by remember { mutableStateOf(false) }
     var showClearDataSheet by remember { mutableStateOf(false) }
+    var showDeleteGlobeConfirm by remember { mutableStateOf(false) }
+    var deletingGlobe by remember { mutableStateOf(false) }
     var dayPickerWorkouts by remember { mutableStateOf<Pair<String, List<Workout>>?>(null) }
     var currentMonth by remember { mutableStateOf(YearMonth.now()) }
 
@@ -527,7 +539,116 @@ fun MeScreen(
             )
         }
 
-        // 8. iOS 兼容备份导入导出 + C9 清空数据
+        // 8. 打卡地球：我的打卡小人 + 训练公开档位
+        GlassCard {
+            Text(
+                text = if (isZh) "打卡地球" else "Gym Globe",
+                color = cs.onSurface,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable {
+                        Haptics.tap(view)
+                        onOpenLifterPicker()
+                    }
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isZh) "我的打卡小人" else "My Avatar",
+                    color = cs.onSurface,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PixelLifterView(
+                        kind = LiftKind.WAVE,
+                        char = state.gymState.lifterChar,
+                        timeSec = 0.0,
+                        size = 26.dp,
+                        reduceMotion = true
+                    )
+                    Text(
+                        text = state.gymState.lifterChar.displayName(isZh),
+                        color = cs.onSurfaceVariant,
+                        fontSize = 14.sp
+                    )
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                }
+            }
+            GlassDivider(modifier = Modifier.padding(vertical = 10.dp))
+            SettingNavRow(
+                title = if (isZh) "训练公开档位" else "Workout Sharing",
+                value = shareOptionSummary(state.gymState.isPublic, state.gymState.shareLevel, isZh),
+                onClick = {
+                    Haptics.tap(view)
+                    onOpenTrainingShare()
+                }
+            )
+        }
+
+        // 9. 隐私与安全（对齐 iOS UGCSafety）
+        GlassCard {
+            Text(
+                text = if (isZh) "隐私与安全" else "Privacy & Safety",
+                color = cs.onSurface,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(10.dp))
+            SettingNavRow(
+                title = if (isZh) "已屏蔽的人" else "Blocked Users",
+                value = if (state.gymState.blockedUids.isNotEmpty()) state.gymState.blockedUids.size.toString() else "",
+                onClick = {
+                    Haptics.tap(view)
+                    onOpenBlockedUsers()
+                }
+            )
+            GlassDivider(modifier = Modifier.padding(vertical = 10.dp))
+            SettingNavRow(
+                title = if (isZh) "社区规则" else "Community Guidelines",
+                value = "",
+                onClick = {
+                    Haptics.tap(view)
+                    onOpenCommunityGuidelines()
+                }
+            )
+            GlassDivider(modifier = Modifier.padding(vertical = 10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !deletingGlobe) {
+                        Haptics.warning(view)
+                        showDeleteGlobeConfirm = true
+                    }
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (deletingGlobe) {
+                        if (isZh) "正在删除打卡地球数据..." else "Deleting Gym Globe data..."
+                    } else {
+                        if (isZh) "删除我在打卡地球上的数据" else "Delete My Gym Globe Data"
+                    },
+                    color = cs.error,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = cs.error.copy(alpha = 0.7f), modifier = Modifier.size(18.dp))
+            }
+        }
+
+        // 10. iOS 兼容备份导入导出 + C9 清空数据
         GlassCard {
             Text(
                 text = if (isZh) "备份与恢复（与 iOS 版互通）" else "Backup & Restore (iOS Compatible)",
@@ -717,6 +838,42 @@ fun MeScreen(
         )
     }
 
+    // 删除打卡地球服务器数据二次确认弹窗
+    if (showDeleteGlobeConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteGlobeConfirm = false },
+            title = { Text(if (isZh) "删除我在打卡地球上的数据？" else "Delete My Gym Globe Data?") },
+            text = {
+                Text(
+                    if (isZh) "这会从打卡地球服务器删除你的昵称、小人形象、公开打卡和已上传照片（含审核中的照片），同时重置设备身份。你在本机的训练记录不受影响。"
+                    else "This removes your nickname, avatar, check-ins, and uploaded photos (including pending ones) from Gym Globe servers and resets your device identity. Your local workout logs are not affected."
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = Color.White),
+                    onClick = {
+                        showDeleteGlobeConfirm = false
+                        scope.launch {
+                            deletingGlobe = true
+                            val ok = onDeleteGlobeData()
+                            deletingGlobe = false
+                            if (ok) {
+                                Haptics.success(view)
+                                onShowToast(if (isZh) "已删除你在打卡地球上的数据" else "Your Gym Globe data has been deleted")
+                            } else {
+                                onShowToast(if (isZh) "删除失败，请检查网络后重试" else "Deletion failed. Please try again.")
+                            }
+                        }
+                    }
+                ) { Text(if (isZh) "确认删除" else "Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteGlobeConfirm = false }) { Text(if (isZh) "取消" else "Cancel") }
+            }
+        )
+    }
+
     // C9 清空数据底部面板（含导出备份提示 + 撤销恢复）
     if (showClearDataSheet) {
         ClearDataBottomSheet(
@@ -738,7 +895,13 @@ fun ClearDataBottomSheet(
     onDismiss: () -> Unit,
     onExportBackupFile: () -> Unit,
     onClearData: (Boolean, Boolean, Boolean, (ClearDataUndoSnapshot) -> Unit) -> Unit,
-    onRestoreClearedData: (ClearDataUndoSnapshot) -> Unit
+    onRestoreClearedData: (ClearDataUndoSnapshot) -> Unit,
+    onOpenLifterPicker: () -> Unit = {},
+    onOpenTrainingShare: () -> Unit = {},
+    onOpenBlockedUsers: () -> Unit = {},
+    onOpenCommunityGuidelines: () -> Unit = {},
+    onDeleteGlobeData: suspend () -> Boolean = { false },
+    onShowToast: (String) -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     ModalBottomSheet(
@@ -763,7 +926,13 @@ fun ClearDataSheetContent(
     onDismiss: () -> Unit,
     onExportBackupFile: () -> Unit,
     onClearData: (Boolean, Boolean, Boolean, (ClearDataUndoSnapshot) -> Unit) -> Unit,
-    onRestoreClearedData: (ClearDataUndoSnapshot) -> Unit
+    onRestoreClearedData: (ClearDataUndoSnapshot) -> Unit,
+    onOpenLifterPicker: () -> Unit = {},
+    onOpenTrainingShare: () -> Unit = {},
+    onOpenBlockedUsers: () -> Unit = {},
+    onOpenCommunityGuidelines: () -> Unit = {},
+    onDeleteGlobeData: suspend () -> Boolean = { false },
+    onShowToast: (String) -> Unit = {}
 ) {
     val p = LocalXtPalette.current
     val cs = MaterialTheme.colorScheme

@@ -10,17 +10,26 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.core.app.ActivityCompat
 import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.kaigreen.xtraining.data.HealthConnectionState
+import com.kaigreen.xtraining.data.globe.GymStore
 import com.kaigreen.xtraining.model.Day
 import com.kaigreen.xtraining.ui.RootScreen
 import com.kaigreen.xtraining.ui.XTrainingViewModel
 import com.kaigreen.xtraining.ui.theme.XTrainingTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -38,6 +47,97 @@ class MainActivity : ComponentActivity() {
             val notifPermissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
             ) { /* 拒绝也不闪退 */ }
+
+            // 打卡地球：粗略定位权限（仅首次打开选健身房或点「允许定位」时申请，不接第三方地图 SDK）
+            var askedCoarseOnce by remember { mutableStateOf(false) }
+            val coarseLocationLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                askedCoarseOnce = true
+                viewModel.onLocationPermissionResult(granted)
+                if (!granted) {
+                    val canAskAgain = ActivityCompat.shouldShowRequestPermissionRationale(
+                        this,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
+                    if (!canAskAgain && state.gymState.locDenied) {
+                        viewModel.showToast(
+                            if (isZh) "请在系统设置中开启位置权限以按距离排序或新建健身房"
+                            else "Allow Location in Settings to sort nearby gyms or add one"
+                        )
+                        openAppSettings()
+                    }
+                }
+            }
+
+            // 打卡地球：健身房照片（相册 / 拍照，压缩至长边 1280px JPEG 80 后上传）
+            var pendingPhotoGymId by remember { mutableStateOf<String?>(null) }
+            val pickGymPhotoLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.PickVisualMedia()
+            ) { uri ->
+                val gymId = pendingPhotoGymId ?: return@rememberLauncherForActivityResult
+                pendingPhotoGymId = null
+                if (uri != null) {
+                    lifecycleScope.launch {
+                        val bytes = withContext(Dispatchers.IO) {
+                            GymStore.compressUriToJpeg(applicationContext, uri)
+                        }
+                        if (bytes == null) {
+                            viewModel.showToast(if (isZh) "读取照片失败" else "Failed to read photo")
+                            return@launch
+                        }
+                        val ok = viewModel.uploadGymPhoto(gymId, bytes)
+                        viewModel.showToast(
+                            if (ok) {
+                                if (isZh) "照片已上传，审核通过后展示" else "Uploaded. It will appear after review."
+                            } else {
+                                if (isZh) "上传失败，请检查网络后重试" else "Upload failed. Please try again."
+                            }
+                        )
+                    }
+                }
+            }
+
+            val takeGymPhotoLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.TakePicturePreview()
+            ) { bitmap ->
+                val gymId = pendingPhotoGymId ?: return@rememberLauncherForActivityResult
+                pendingPhotoGymId = null
+                if (bitmap != null) {
+                    lifecycleScope.launch {
+                        val bytes = withContext(Dispatchers.IO) {
+                            GymStore.compressBitmapToJpeg(bitmap)
+                        }
+                        val ok = viewModel.uploadGymPhoto(gymId, bytes)
+                        viewModel.showToast(
+                            if (ok) {
+                                if (isZh) "照片已上传，审核通过后展示" else "Uploaded. It will appear after review."
+                            } else {
+                                if (isZh) "上传失败，请检查网络后重试" else "Upload failed. Please try again."
+                            }
+                        )
+                    }
+                }
+            }
+
+            fun handleRequestCoarseLocation() {
+                if (viewModel.gymStore.hasCoarseLocationPermission()) {
+                    viewModel.locateIfGranted()
+                    return
+                }
+                val canAsk = ActivityCompat.shouldShowRequestPermissionRationale(
+                    this,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+                if (askedCoarseOnce && !canAsk) {
+                    viewModel.showToast(
+                        if (isZh) "请在系统设置中允许位置权限" else "Please enable Location permission in Settings"
+                    )
+                    openAppSettings()
+                } else {
+                    coarseLocationLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                }
+            }
 
             // Android 10+ 健身运动权限申请（用于国行手机硬件 TYPE_STEP_COUNTER 计步）
             val activityRecognitionLauncher = rememberLauncherForActivityResult(
@@ -226,7 +326,38 @@ class MainActivity : ComponentActivity() {
                     },
                     onClearData = viewModel::clearSelectedData,
                     onRestoreClearedData = viewModel::restoreClearedData,
-                    onClearToast = viewModel::clearToast
+                    onClearToast = viewModel::clearToast,
+                    onShowToast = viewModel::showToast,
+                    onOpenLogSheetWithGym = viewModel::openLogSheetWithGym,
+                    onRefreshGlobe = viewModel::refreshGlobe,
+                    onMarkGlobeSeen = viewModel::markGlobeSeen,
+                    onClearGlobeBadKeyError = viewModel::clearGlobeBadKeyError,
+                    onSetGlobePublic = viewModel::setGlobePublic,
+                    onSetGlobeShareOption = viewModel::setGlobeShareOption,
+                    onAgreeCommunityGuidelines = viewModel::agreeCommunityGuidelines,
+                    onSetLifterChar = viewModel::setLifterChar,
+                    onRequestLocationPermission = ::handleRequestCoarseLocation,
+                    onReverseGeocodeCity = viewModel::reverseGeocodeCity,
+                    onRequestPickGymPhotoGallery = { gymId ->
+                        pendingPhotoGymId = gymId
+                        pickGymPhotoLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onRequestTakeGymPhotoCamera = { gymId ->
+                        pendingPhotoGymId = gymId
+                        runCatching { takeGymPhotoLauncher.launch(null) }
+                            .onFailure {
+                                pendingPhotoGymId = null
+                                viewModel.showToast(if (isZh) "无法打开相机" else "Unable to open camera")
+                            }
+                    },
+                    onFixGymLocation = viewModel::fixGymLocation,
+                    onSubmitUgcReport = viewModel::reportUgcTarget,
+                    onBlockUgcUser = viewModel::blockUgcUser,
+                    onUnblockUgcUser = viewModel::unblockUgcUser,
+                    onDeleteMyGlobeData = viewModel::deleteMyGlobeData,
+                    onFetchUserToday = viewModel::fetchUserToday
                 )
             }
         }
@@ -235,6 +366,11 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshHealthAndSampleSteps()
+        // 切回前台时自动刷新打卡地球（5 分钟节流）并补传离线打卡队列
+        viewModel.refreshGlobe(force = false)
+        if (viewModel.gymStore.hasCoarseLocationPermission()) {
+            viewModel.locateIfGranted()
+        }
     }
 
     override fun onStop() {

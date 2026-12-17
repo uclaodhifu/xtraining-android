@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.kaigreen.xtraining.data.*
+import com.kaigreen.xtraining.data.globe.*
 import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.service.CycleReminderWorker
 import com.kaigreen.xtraining.service.RestTimerService
@@ -50,7 +51,8 @@ data class UiState(
     val draftRestoredBanner: Boolean = false,
     val showLogSheet: Boolean = false,
     val autoRestBanner: String? = null,
-    val toastMessage: String? = null
+    val toastMessage: String? = null,
+    val gymState: GymState = GymState()
 ) {
     val today: String get() = Day.today
 
@@ -163,6 +165,13 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
     private val settingsStore = SettingsStore(application)
     private val draftStore = EntryDraftStore.create(application)
     val healthRepo = HealthConnectRepo(application)
+    val gymStore = GymStore(
+        context = application,
+        scope = viewModelScope,
+        nicknameProvider = { uiState.value.settings.nickname },
+        customPartMapProvider = { uiState.value.settings.customPartMap },
+        isLbForProvider = { ex -> uiState.value.isLbFor(ex) }
+    )
 
     private val rankCachePrefs = application.getSharedPreferences("xt_douyin_rank_cache", Application.MODE_PRIVATE)
     private val rankJson = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -240,24 +249,24 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         dbCombined,
         dao.observeIntakeLogs().mapIntakeLogs(),
         settingsStore.settingsFlow,
-        combine(healthCombined, remoteCombined) { h, r -> h to r },
+        combine(healthCombined, remoteCombined, gymStore.state) { h, r, g -> Triple(h, r, g) },
         logSheetOverlay
-    ) { dbB, logs, settings, hr, ov ->
+    ) { dbB, logs, settings, hrg, ov ->
         UiState(
             workouts = dbB.workouts,
             weights = dbB.weights,
             foods = dbB.foods,
-            builtinFoods = hr.second.builtinFoods,
+            builtinFoods = hrg.second.builtinFoods,
             mealEntries = dbB.meals,
             supplements = dbB.supplements,
             intakeLogs = logs,
             settings = settings,
-            health = hr.first,
-            events = hr.second.events,
-            liveStatus = hr.second.live,
-            science = hr.second.science,
-            douyinRank = hr.second.douyinRank,
-            douyinRankRefreshing = hr.second.douyinRefreshing,
+            health = hrg.first,
+            events = hrg.second.events,
+            liveStatus = hrg.second.live,
+            science = hrg.second.science,
+            douyinRank = hrg.second.douyinRank,
+            douyinRankRefreshing = hrg.second.douyinRefreshing,
             restTimer = ov.rest,
             pickedParts = ov.picked,
             hasDraft = ov.hasDraft,
@@ -266,13 +275,18 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
             draftRestoredBanner = ov.draftRestoredBanner,
             showLogSheet = ov.showLogSheet,
             autoRestBanner = ov.banner,
-            toastMessage = ov.toast
+            toastMessage = ov.toast,
+            gymState = hrg.third
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UiState())
 
     init {
         refreshHealthAndSampleSteps()
         refreshRemoteFeeds()
+        gymStore.refreshAsync(force = false)
+        if (gymStore.hasCoarseLocationPermission()) {
+            gymStore.locateOnce()
+        }
     }
 
     private data class DbBundle(
@@ -458,13 +472,18 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
-        // 3. 新建今日训练
+        // 3. 新建今日训练（人在上次那家 1.5 公里内自动填上健身房）
+        if (gymStore.hasCoarseLocationPermission() && gymStore.state.value.location == null) {
+            gymStore.locateOnce()
+        }
+        val suggestedGym = gymStore.state.value.suggestion()
         val parts = initialParts ?: resolvedChosenParts(st)
         val fresh = Workout(
             id = UUID.randomUUID().toString(),
             date = st.today,
             parts = Parts.sortParts(parts),
             exercises = emptyList(),
+            gym = suggestedGym,
             createdAt = System.currentTimeMillis().toDouble()
         )
         autoRestFired.clear()
@@ -472,6 +491,12 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         _activeDraft.value = fresh
         _draftRestoredBanner.value = false
         _showLogSheet.value = true
+    }
+
+    /** 从健身房主页点「今天在这里打卡」打开记录面板并预填该健身房 */
+    fun openLogSheetWithGym(gym: GymRef) {
+        openNewOrTodayWorkoutSheet()
+        updateDraft { it.copy(gym = gym) }
     }
 
     fun openExistingWorkoutSheet(workout: Workout) {
@@ -589,6 +614,16 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
             dao.upsertWorkout(saved.toEntity())
             _activeDraft.value = saved
             _editingOriginal.value = null
+            // 打卡地球：记住 lastGym；公开 + 同意社区规则 + 今日训练自动打卡并按公开档位上传今日内容
+            saved.gym?.let { g ->
+                gymStore.checkin(
+                    workoutId = saved.id,
+                    gym = g,
+                    parts = saved.parts,
+                    date = saved.date
+                )
+                gymStore.shareToday(saved)
+            }
             if (showToastMsg) {
                 val isZh = Locale.getDefault().language.startsWith("zh")
                 showToast(if (isZh) "训练已保存" else "Workout saved")
@@ -731,6 +766,28 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
     }
+
+    // ---- 打卡地球（Check-in Globe） ----
+
+    fun refreshGlobe(force: Boolean = false) = gymStore.refreshAsync(force)
+    fun onLocationPermissionResult(granted: Boolean) = gymStore.onLocationPermissionResult(granted)
+    fun locateIfGranted() = gymStore.locateOnce()
+    fun setGlobePublic(on: Boolean) = gymStore.setPublic(on)
+    fun setGlobeShareOption(option: Int) = gymStore.setShareOption(option)
+    fun agreeCommunityGuidelines() = gymStore.agreeCommunityGuidelines()
+    fun setLifterChar(char: LifterChar) = gymStore.setChar(char)
+    suspend fun reverseGeocodeCity(lat: Double, lon: Double): String = gymStore.reverseGeocodeCity(lat, lon)
+    suspend fun uploadGymPhoto(gymId: String, jpegBytes: ByteArray): Boolean = gymStore.uploadGymPhoto(gymId, jpegBytes)
+    suspend fun fixGymLocation(gymId: String, lat: Double, lon: Double, fallbackCity: String): Boolean =
+        gymStore.fixGymLocation(gymId, lat, lon, fallbackCity)
+    suspend fun reportUgcTarget(target: UgcReportTarget, reason: ReportReason): Boolean =
+        gymStore.reportTarget(target, reason)
+    fun blockUgcUser(uid: String, nick: String) = gymStore.blockUser(uid, nick)
+    fun unblockUgcUser(uid: String) = gymStore.unblockUser(uid)
+    suspend fun deleteMyGlobeData(): Boolean = gymStore.deleteMyGlobeData()
+    suspend fun fetchUserToday(uid: String): TodayItem? = gymStore.api.fetchToday(uid)
+    fun markGlobeSeen() = gymStore.markGlobeSeen()
+    fun clearGlobeBadKeyError() = gymStore.clearBadKeyError()
 
     // ---- Races ----
 

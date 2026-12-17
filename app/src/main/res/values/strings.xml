@@ -171,4 +171,35 @@
     <string name="me_clear_data">Clear Data</string>
     <string name="me_undo_restore">Undo &amp; Restore Records</string>
     <string name="me_body_weight_fixed_kg">Body weight is always stored and displayed in kg</string>
+
+    <!-- Check-in Globe (v1.2) -->
+    <string name="globe_title">Gym Globe</string>
+    <string name="globe_home_empty">See where others train</string>
+    <string name="globe_range_week">This Week</string>
+    <string name="globe_range_month">This Month</string>
+    <string name="globe_range_all">All Time</string>
+    <string name="globe_reset_view">Reset View</string>
+    <string name="globe_view_gym">View</string>
+    <string name="globe_offline">Unable to connect. Try again later.</string>
+    <string name="globe_workout_location">Workout Location</string>
+    <string name="globe_select_gym">Select Gym</string>
+    <string name="globe_select_gym_hint">Check in on Gym Globe and see who else trains here</string>
+    <string name="globe_public_on">Public</string>
+    <string name="globe_only_me">Only Me</string>
+    <string name="globe_public_switch">Public on Gym Globe</string>
+    <string name="globe_create_at_location">Can\'t find it? Add at current location</string>
+    <string name="globe_location_privacy">Location is only used locally to sort nearby gyms and is never uploaded</string>
+    <string name="globe_my_avatar">My Avatar</string>
+    <string name="globe_workout_sharing">Workout Sharing</string>
+    <string name="globe_privacy_safety">Privacy &amp; Safety</string>
+    <string name="globe_blocked_users">Blocked Users</string>
+    <string name="globe_community_guidelines">Community Guidelines</string>
+    <string name="globe_delete_data">Delete My Gym Globe Data</string>
+    <string name="globe_recent_lifters">Recent Lifters</string>
+    <string name="globe_photos">Photos</string>
+    <string name="globe_add_photo">Add Photo</string>
+    <string name="globe_in_review">In Review</string>
+    <string name="globe_fix_location">Wrong location? Fix it</string>
+    <string name="globe_checkin_here">Check In Here Today</string>
+    <string name="globe_bad_key">Device verification failed. Please go to Settings → Contact Us.</string>
 </resources>

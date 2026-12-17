@@ -149,4 +149,35 @@ object DataVocab {
         4 -> if (isChinese) "爆表" else "On Fire"
         else -> if (isChinese) "未选" else "None"
     }
+
+    private val cityEnglishMap: Map<String, String> = mapOf(
+        "北京" to "Beijing", "上海" to "Shanghai", "广州" to "Guangzhou", "深圳" to "Shenzhen",
+        "成都" to "Chengdu", "重庆" to "Chongqing", "西安" to "Xi'an", "武汉" to "Wuhan",
+        "哈尔滨" to "Harbin", "沈阳" to "Shenyang", "长春" to "Changchun", "乌鲁木齐" to "Urumqi",
+        "拉萨" to "Lhasa", "昆明" to "Kunming", "大理" to "Dali", "南宁" to "Nanning",
+        "贵阳" to "Guiyang", "长沙" to "Changsha", "南昌" to "Nanchang", "杭州" to "Hangzhou",
+        "南京" to "Nanjing", "合肥" to "Hefei", "福州" to "Fuzhou", "厦门" to "Xiamen",
+        "郑州" to "Zhengzhou", "济南" to "Jinan", "青岛" to "Qingdao", "天津" to "Tianjin",
+        "石家庄" to "Shijiazhuang", "太原" to "Taiyuan", "呼和浩特" to "Hohhot", "兰州" to "Lanzhou",
+        "西宁" to "Xining", "银川" to "Yinchuan", "海口" to "Haikou", "三亚" to "Sanya",
+        "台北" to "Taipei", "香港" to "Hong Kong", "澳门" to "Macau", "大连" to "Dalian",
+        "苏州" to "Suzhou", "宁波" to "Ningbo", "东莞" to "Dongguan", "佛山" to "Foshan",
+        "珠海" to "Zhuhai", "台湾" to "Taiwan", "衢州" to "Quzhou", "濮阳" to "Puyang",
+        "东京" to "Tokyo", "首尔" to "Seoul", "新加坡" to "Singapore", "曼谷" to "Bangkok",
+        "乌兰巴托" to "Ulaanbaatar", "大阪" to "Osaka", "河内" to "Hanoi", "马尼拉" to "Manila",
+        "吉隆坡" to "Kuala Lumpur", "新德里" to "New Delhi", "迪拜" to "Dubai", "莫斯科" to "Moscow",
+        "伦敦" to "London", "巴黎" to "Paris", "柏林" to "Berlin", "罗马" to "Rome",
+        "纽约" to "New York", "洛杉矶" to "Los Angeles", "旧金山" to "San Francisco", "温哥华" to "Vancouver",
+        "多伦多" to "Toronto", "悉尼" to "Sydney", "墨尔本" to "Melbourne", "圣保罗" to "São Paulo"
+    )
+
+    fun city(raw: String, isChinese: Boolean): String {
+        val trimmed = raw.trim()
+        if (isChinese || trimmed.isEmpty()) return trimmed
+        cityEnglishMap[trimmed]?.let { return it }
+        for ((zh, en) in cityEnglishMap) {
+            if (trimmed.startsWith(zh)) return en
+        }
+        return trimmed
+    }
 }

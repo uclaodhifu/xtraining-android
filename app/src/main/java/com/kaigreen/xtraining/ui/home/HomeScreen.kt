@@ -31,6 +31,7 @@ import com.kaigreen.xtraining.data.OverloadEngine
 import com.kaigreen.xtraining.data.SleepNight
 import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.ui.UiState
+import com.kaigreen.xtraining.ui.globe.GlobeHomeCard
 import com.kaigreen.xtraining.ui.theme.*
 import java.text.NumberFormat
 import java.time.Instant
@@ -67,7 +68,10 @@ fun HomeScreen(
     onOpenProgress: () -> Unit,
     onTapStepsCard: () -> Unit,
     onTapSleepCard: () -> Unit,
-    onEditWorkout: (Workout) -> Unit
+    onEditWorkout: (Workout) -> Unit,
+    isHomeTabActive: Boolean = true,
+    onOpenGlobe: () -> Unit = {},
+    staticGlobeSpinDeg: Double? = null
 ) {
     val p = LocalXtPalette.current
     val cs = MaterialTheme.colorScheme
@@ -141,6 +145,14 @@ fun HomeScreen(
             onStartOrContinue = onStartOrContinue,
             onFinishToday = onFinishToday,
             onOpenCycleEditor = onOpenCycleEditor
+        )
+
+        // 2.5 打卡地球首页卡（大 X 卡下方、数据格子上方；滚动中或离开首页时暂停自转省电）
+        GlobeHomeCard(
+            gymState = state.gymState,
+            paused = !isHomeTabActive || scroll.isScrollInProgress,
+            onOpenGlobe = onOpenGlobe,
+            staticSpinDeg = staticGlobeSpinDeg
         )
 
         // 3. 今日训练卡

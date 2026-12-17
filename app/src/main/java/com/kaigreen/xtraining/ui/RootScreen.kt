@@ -17,6 +17,7 @@ import com.kaigreen.xtraining.data.BarcodeLookupResult
 import com.kaigreen.xtraining.data.HealthConnectionState
 import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.ui.diet.DietScreen
+import com.kaigreen.xtraining.ui.globe.*
 import com.kaigreen.xtraining.ui.home.HomeScreen
 import com.kaigreen.xtraining.ui.home.ManualSleepBottomSheet
 import com.kaigreen.xtraining.ui.home.XiaomiStepGuideDialog
@@ -93,7 +94,27 @@ fun RootScreen(
     onPasteBackupJson: (String) -> Unit,
     onClearData: (Boolean, Boolean, Boolean, (ClearDataUndoSnapshot) -> Unit) -> Unit,
     onRestoreClearedData: (ClearDataUndoSnapshot) -> Unit,
-    onClearToast: () -> Unit
+    onClearToast: () -> Unit,
+    onShowToast: (String) -> Unit = {},
+    onOpenLogSheetWithGym: (GymRef) -> Unit = {},
+    onRefreshGlobe: (Boolean) -> Unit = {},
+    onMarkGlobeSeen: () -> Unit = {},
+    onClearGlobeBadKeyError: () -> Unit = {},
+    onSetGlobePublic: (Boolean) -> Unit = {},
+    onSetGlobeShareOption: (Int) -> Unit = {},
+    onAgreeCommunityGuidelines: () -> Unit = {},
+    onSetLifterChar: (LifterChar) -> Unit = {},
+    onRequestLocationPermission: () -> Unit = {},
+    onReverseGeocodeCity: suspend (Double, Double) -> String = { _, _ -> "" },
+    onRequestPickGymPhotoGallery: (String) -> Unit = {},
+    onRequestTakeGymPhotoCamera: (String) -> Unit = {},
+    onFixGymLocation: suspend (String, Double, Double, String) -> Boolean = { _, _, _, _ -> false },
+    onSubmitUgcReport: suspend (UgcReportTarget, ReportReason) -> Boolean = { _, _ -> false },
+    onBlockUgcUser: (String, String) -> Unit = { _, _ -> },
+    onUnblockUgcUser: (String) -> Unit = {},
+    onDeleteMyGlobeData: suspend () -> Boolean = { false },
+    onFetchUserToday: suspend (String) -> TodayItem? = { null },
+    staticGlobeSpinDeg: Double? = null
 ) {
     val isZh = LocalIsChinese.current
     val pagerState = rememberPagerState(initialPage = initialTab.coerceIn(0, 4), pageCount = { 5 })
@@ -101,6 +122,12 @@ fun RootScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showDietOverlay by remember { mutableStateOf(false) }
+    var showGlobeOverlay by remember { mutableStateOf(false) }
+    var openGymPageId by remember { mutableStateOf<String?>(null) }
+    var showLifterPicker by remember { mutableStateOf(false) }
+    var showTrainingShareSheet by remember { mutableStateOf(false) }
+    var showBlockedUsersSheet by remember { mutableStateOf(false) }
+    var showGuidelinesSheet by remember { mutableStateOf(false) }
     var dietInitialTab by remember { mutableIntStateOf(0) }
     var progressSubTab by remember { mutableIntStateOf(0) }
     var showCycleEditor by remember { mutableStateOf(false) }
@@ -136,118 +163,168 @@ fun RootScreen(
         )
     }
 
-    if (showDietOverlay) {
-        DietScreen(
-            state = state,
-            initialTab = dietInitialTab,
-            onBack = { showDietOverlay = false },
-            onAddMealEntry = onAddMealEntry,
-            onDeleteMealEntry = onDeleteMealEntry,
-            onSaveFood = onSaveFood,
-            onUpdateGoal = onUpdateDietGoal,
-            onLookupBarcode = onLookupBarcode,
-            onSaveSupplement = onSaveSupplement,
-            onDeleteSupplement = onDeleteSupplement,
-            onToggleSupplement = onToggleSupplement
-        )
-    } else {
-        AmbientBackdrop {
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.fillMaxSize()
-            ) { page ->
-                when (page) {
-                    0 -> HomeScreen(
-                        state = state,
-                        chosenParts = chosenParts,
-                        onTogglePart = onTogglePart,
-                        onSelectCycleDay = onSelectCycleDay,
-                        onToggleRest = onToggleRest,
-                        onStartOrContinue = onOpenNewOrTodayLogSheet,
-                        onFinishToday = onFinishToday,
-                        onOpenCycleEditor = { showCycleEditor = true },
-                        onOpenWeight = {
-                            progressSubTab = 1
-                            scope.launch { pagerState.animateScrollToPage(3) }
-                        },
-                        onOpenDiet = {
-                            dietInitialTab = 0
-                            showDietOverlay = true
-                        },
-                        onOpenSupplements = {
-                            dietInitialTab = 3
-                            showDietOverlay = true
-                        },
-                        onOpenProgress = {
-                            progressSubTab = 0
-                            scope.launch { pagerState.animateScrollToPage(3) }
-                        },
-                        onTapStepsCard = onTapHealthData,
-                        onTapSleepCard = { showManualSleepSheet = true },
-                        onEditWorkout = onEditWorkout
-                    )
+    Box(modifier = Modifier.fillMaxSize()) {
+        when {
+            openGymPageId != null -> {
+                GymPageScreen(
+                    gymId = openGymPageId!!,
+                    gymState = state.gymState,
+                    onBack = { openGymPageId = null },
+                    onRefresh = onRefreshGlobe,
+                    onCheckInHere = { ref ->
+                        onOpenLogSheetWithGym(ref)
+                    },
+                    onAgreeGuidelines = onAgreeCommunityGuidelines,
+                    onRequestPickPhotoFromGallery = onRequestPickGymPhotoGallery,
+                    onRequestTakePhotoWithCamera = onRequestTakeGymPhotoCamera,
+                    onRequestLocationPermission = onRequestLocationPermission,
+                    onFixGymLocation = onFixGymLocation,
+                    onSubmitReport = onSubmitUgcReport,
+                    onBlockUser = onBlockUgcUser,
+                    onShowToast = onShowToast
+                )
+            }
 
-                    1 -> RacesScreen(
-                        state = state,
-                        onToggleFollow = onToggleFollowRace,
-                        onRefreshLive = onRefreshLive,
-                        enableLivePolling = enableLivePolling
-                    )
+            showGlobeOverlay -> {
+                GlobeScreen(
+                    gymState = state.gymState,
+                    onClose = { showGlobeOverlay = false },
+                    onRefresh = onRefreshGlobe,
+                    onMarkSeen = onMarkGlobeSeen,
+                    onOpenGymPage = { id -> openGymPageId = id },
+                    onFetchUserToday = onFetchUserToday,
+                    onSubmitReport = onSubmitUgcReport,
+                    onBlockUser = onBlockUgcUser,
+                    onShowToast = onShowToast,
+                    onClearBadKeyError = onClearGlobeBadKeyError
+                )
+            }
 
-                    2 -> HotScreen(
-                        state = state,
-                        onRefresh = onRefreshDouyinRank
-                    )
+            showDietOverlay -> {
+                DietScreen(
+                    state = state,
+                    initialTab = dietInitialTab,
+                    onBack = { showDietOverlay = false },
+                    onAddMealEntry = onAddMealEntry,
+                    onDeleteMealEntry = onDeleteMealEntry,
+                    onSaveFood = onSaveFood,
+                    onUpdateGoal = onUpdateDietGoal,
+                    onLookupBarcode = onLookupBarcode,
+                    onSaveSupplement = onSaveSupplement,
+                    onDeleteSupplement = onDeleteSupplement,
+                    onToggleSupplement = onToggleSupplement
+                )
+            }
 
-                    3 -> ProgressScreen(
-                        state = state,
-                        initialSubTab = progressSubTab,
-                        onEditWorkout = onEditWorkout,
-                        onSetExerciseTarget = onSetExerciseTarget,
-                        onLogWeightKg = onLogWeightKg,
-                        onDeleteWeight = onDeleteWeight
-                    )
+            else -> {
+                AmbientBackdrop {
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier.fillMaxSize()
+                    ) { page ->
+                        when (page) {
+                            0 -> HomeScreen(
+                                state = state,
+                                chosenParts = chosenParts,
+                                onTogglePart = onTogglePart,
+                                onSelectCycleDay = onSelectCycleDay,
+                                onToggleRest = onToggleRest,
+                                onStartOrContinue = onOpenNewOrTodayLogSheet,
+                                onFinishToday = onFinishToday,
+                                onOpenCycleEditor = { showCycleEditor = true },
+                                onOpenWeight = {
+                                    progressSubTab = 1
+                                    scope.launch { pagerState.animateScrollToPage(3) }
+                                },
+                                onOpenDiet = {
+                                    dietInitialTab = 0
+                                    showDietOverlay = true
+                                },
+                                onOpenSupplements = {
+                                    dietInitialTab = 3
+                                    showDietOverlay = true
+                                },
+                                onOpenProgress = {
+                                    progressSubTab = 0
+                                    scope.launch { pagerState.animateScrollToPage(3) }
+                                },
+                                onTapStepsCard = onTapHealthData,
+                                onTapSleepCard = { showManualSleepSheet = true },
+                                onEditWorkout = onEditWorkout,
+                                isHomeTabActive = pagerState.currentPage == 0,
+                                onOpenGlobe = { showGlobeOverlay = true },
+                                staticGlobeSpinDeg = staticGlobeSpinDeg
+                            )
 
-                    4 -> MeScreen(
-                        state = state,
-                        onUpdateNickname = onUpdateNickname,
-                        onEditWorkout = onEditWorkout,
-                        onSetGlobalLb = onSetGlobalLb,
-                        onSetPerExerciseUnit = onSetPerExerciseUnit,
-                        onSetAppearance = onSetAppearance,
-                        onSetSkin = onSetSkin,
-                        onOpenCycleEditor = { showCycleEditor = true },
-                        onSetAutoRest = onSetAutoRest,
-                        onSetRestPreset = onSelectRestPreset,
-                        onSetReminder = onSetReminder,
-                        onTapHealthData = onTapHealthData,
-                        onSaveManualRhr = onSaveManualRhr,
-                        onOpenXiaomiGuide = { showXiaomiGuideDialog = true },
-                        onExportBackupFile = onExportBackupFile,
-                        onImportBackupFile = onImportBackupFile,
-                        onPasteBackupJson = onPasteBackupJson,
-                        onClearData = onClearData,
-                        onRestoreClearedData = onRestoreClearedData
+                            1 -> RacesScreen(
+                                state = state,
+                                onToggleFollow = onToggleFollowRace,
+                                onRefreshLive = onRefreshLive,
+                                enableLivePolling = enableLivePolling
+                            )
+
+                            2 -> HotScreen(
+                                state = state,
+                                onRefresh = onRefreshDouyinRank
+                            )
+
+                            3 -> ProgressScreen(
+                                state = state,
+                                initialSubTab = progressSubTab,
+                                onEditWorkout = onEditWorkout,
+                                onSetExerciseTarget = onSetExerciseTarget,
+                                onLogWeightKg = onLogWeightKg,
+                                onDeleteWeight = onDeleteWeight
+                            )
+
+                            4 -> MeScreen(
+                                state = state,
+                                onUpdateNickname = onUpdateNickname,
+                                onEditWorkout = onEditWorkout,
+                                onSetGlobalLb = onSetGlobalLb,
+                                onSetPerExerciseUnit = onSetPerExerciseUnit,
+                                onSetAppearance = onSetAppearance,
+                                onSetSkin = onSetSkin,
+                                onOpenCycleEditor = { showCycleEditor = true },
+                                onSetAutoRest = onSetAutoRest,
+                                onSetRestPreset = onSelectRestPreset,
+                                onSetReminder = onSetReminder,
+                                onTapHealthData = onTapHealthData,
+                                onSaveManualRhr = onSaveManualRhr,
+                                onOpenXiaomiGuide = { showXiaomiGuideDialog = true },
+                                onExportBackupFile = onExportBackupFile,
+                                onImportBackupFile = onImportBackupFile,
+                                onPasteBackupJson = onPasteBackupJson,
+                                onClearData = onClearData,
+                                onRestoreClearedData = onRestoreClearedData,
+                                onOpenLifterPicker = { showLifterPicker = true },
+                                onOpenTrainingShare = { showTrainingShareSheet = true },
+                                onOpenBlockedUsers = { showBlockedUsersSheet = true },
+                                onOpenCommunityGuidelines = { showGuidelinesSheet = true },
+                                onDeleteGlobeData = onDeleteMyGlobeData,
+                                onShowToast = onShowToast
+                            )
+                        }
+                    }
+
+                    // 底部悬浮可拖动玻璃底栏（沿用 1.0 样式与交互）
+                    FloatingGlassBottomBar(
+                        items = navItems,
+                        selectedIndex = pagerState.currentPage,
+                        onSelect = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
+                        modifier = Modifier.align(Alignment.BottomCenter)
                     )
                 }
             }
-
-            // 底部悬浮可拖动玻璃底栏（沿用 1.0 样式与交互）
-            FloatingGlassBottomBar(
-                items = navItems,
-                selectedIndex = pagerState.currentPage,
-                onSelect = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
-                modifier = Modifier.align(Alignment.BottomCenter)
-            )
-
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 8.dp)
-            )
         }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 8.dp)
+        )
     }
 
     // B2 从底部弹出的全屏记录训练面板
@@ -265,7 +342,52 @@ fun RootScreen(
             onStartRest = onStartRest,
             onSelectRestPreset = onSelectRestPreset,
             onAdjustRest = onAdjustRest,
-            onStopRest = onStopRest
+            onStopRest = onStopRest,
+            onSetGlobePublic = onSetGlobePublic,
+            onAgreeCommunityGuidelines = onAgreeCommunityGuidelines,
+            onRequestLocationPermission = onRequestLocationPermission,
+            onReverseGeocodeCity = onReverseGeocodeCity,
+            onRefreshGlobeIfNeeded = { onRefreshGlobe(false) }
+        )
+    }
+
+    // 打卡地球：我的打卡小人
+    if (showLifterPicker) {
+        LifterPickerBottomSheet(
+            selectedChar = state.gymState.lifterChar,
+            onSelectChar = onSetLifterChar,
+            onDismiss = { showLifterPicker = false }
+        )
+    }
+
+    // 打卡地球：训练公开档位
+    if (showTrainingShareSheet) {
+        TrainingShareBottomSheet(
+            isPublic = state.gymState.isPublic,
+            shareLevel = state.gymState.shareLevel,
+            onSelectOption = onSetGlobeShareOption,
+            onDismiss = { showTrainingShareSheet = false }
+        )
+    }
+
+    // 打卡地球：已屏蔽的用户
+    if (showBlockedUsersSheet) {
+        BlockedUsersBottomSheet(
+            blockedUids = state.gymState.blockedUids,
+            blockedNames = state.gymState.blockedNames,
+            onUnblock = onUnblockUgcUser,
+            onDismiss = { showBlockedUsersSheet = false }
+        )
+    }
+
+    // 打卡地球：社区规则
+    if (showGuidelinesSheet) {
+        CommunityGuidelinesBottomSheet(
+            onAgree = {
+                onAgreeCommunityGuidelines()
+                showGuidelinesSheet = false
+            },
+            onDismiss = { showGuidelinesSheet = false }
         )
     }
 

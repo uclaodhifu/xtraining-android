@@ -171,4 +171,35 @@
     <string name="me_clear_data">清空数据</string>
     <string name="me_undo_restore">撤销，恢复记录</string>
     <string name="me_body_weight_fixed_kg">身体体重固定使用 kg，切磅只影响训练重量显示</string>
+
+    <!-- Check-in Globe (v1.2) -->
+    <string name="globe_title">打卡地球</string>
+    <string name="globe_home_empty">看看大家在哪练</string>
+    <string name="globe_range_week">本周</string>
+    <string name="globe_range_month">本月</string>
+    <string name="globe_range_all">累计</string>
+    <string name="globe_reset_view">回到默认视角</string>
+    <string name="globe_view_gym">查看</string>
+    <string name="globe_offline">连不上服务器，稍后再试</string>
+    <string name="globe_workout_location">本次训练地点</string>
+    <string name="globe_select_gym">选择健身房</string>
+    <string name="globe_select_gym_hint">在打卡地球上打卡，看看还有谁在这练</string>
+    <string name="globe_public_on">公开</string>
+    <string name="globe_only_me">仅自己</string>
+    <string name="globe_public_switch">公开到打卡地球</string>
+    <string name="globe_create_at_location">找不到？用当前位置新建</string>
+    <string name="globe_location_privacy">位置只用来排附近的健身房，不会上传</string>
+    <string name="globe_my_avatar">我的打卡小人</string>
+    <string name="globe_workout_sharing">训练公开档位</string>
+    <string name="globe_privacy_safety">隐私与安全</string>
+    <string name="globe_blocked_users">已屏蔽的人</string>
+    <string name="globe_community_guidelines">社区规则</string>
+    <string name="globe_delete_data">删除我在打卡地球上的数据</string>
+    <string name="globe_recent_lifters">最近在这练的人</string>
+    <string name="globe_photos">照片</string>
+    <string name="globe_add_photo">上传照片</string>
+    <string name="globe_in_review">审核中</string>
+    <string name="globe_fix_location">位置不对？纠正位置</string>
+    <string name="globe_checkin_here">今天在这里打卡</string>
+    <string name="globe_bad_key">设备校验失败，请到 设置 → 联系我们</string>
 </resources>

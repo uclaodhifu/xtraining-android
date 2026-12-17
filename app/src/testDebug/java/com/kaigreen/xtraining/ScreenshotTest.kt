@@ -18,11 +18,13 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.kaigreen.xtraining.data.*
+import com.kaigreen.xtraining.data.globe.*
 import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.service.RestTimerState
 import com.kaigreen.xtraining.ui.RootScreen
 import com.kaigreen.xtraining.ui.UiState
 import com.kaigreen.xtraining.ui.diet.DietScreen
+import com.kaigreen.xtraining.ui.globe.*
 import com.kaigreen.xtraining.ui.log.LogSheetContent
 import com.kaigreen.xtraining.ui.me.ClearDataSheetContent
 import com.kaigreen.xtraining.ui.theme.XTrainingTheme
@@ -33,8 +35,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * X Training Android v1.1 白天与夜间全套 Compose 视觉回归截图（Roborazzi + Robolectric Native Graphics）
- * 覆盖：首页、记录底部面板、热门视频、进步（含目标线与日期轴）、赛事、饮食、我页（含最近训练、健康数据、清空数据）
+ * X Training Android v1.2 白天与夜间全套 Compose 视觉回归截图（Roborazzi + Robolectric Native Graphics）
+ * 覆盖：首页（含大 X 卡与打卡地球首页卡）、记录底部面板（含本次训练地点卡）、选健身房、全屏打卡地球、
+ * 健身房主页、像素小人选择、热门视频、进步（含目标线与日期轴）、赛事、饮食、我页（最近训练/健康数据/隐私安全/清空数据）
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -49,6 +52,119 @@ class ScreenshotTest {
         val prevDay = Day.add(today, -4)
         val prevDay2 = Day.add(today, -8)
         val prevDay3 = Day.add(today, -12)
+
+        val nowMs = System.currentTimeMillis().toDouble()
+        val demoGyms = listOf(
+            GymInfo(
+                id = "g-bj-1",
+                name = "铁馆力量中心（朝阳店）",
+                city = "北京",
+                lat = 39.921,
+                lon = 116.455,
+                by = "KaiGreen",
+                uid = "demo-me",
+                total = 186,
+                checkins = 14,
+                week = 14,
+                month = 52,
+                top = listOf("胸", "背", "腿"),
+                recent = listOf(
+                    GymPerson(uid = "demo-me", nick = "KaiGreen", parts = listOf("胸", "肩"), t = nowMs - 12 * 60_000.0, a = "boy"),
+                    GymPerson(uid = "u-2", nick = "铁块小王", parts = listOf("腿"), t = nowMs - 45 * 60_000.0, a = "panda"),
+                    GymPerson(uid = "u-3", nick = "Maya练背", parts = listOf("背"), t = nowMs - 90 * 60_000.0, a = "girl")
+                )
+            ),
+            GymInfo(
+                id = "g-bj-2",
+                name = "奥体硬拉俱乐部",
+                city = "北京",
+                lat = 39.924,
+                lon = 116.458,
+                by = "Steve",
+                uid = "u-4",
+                total = 94,
+                checkins = 9,
+                week = 9,
+                month = 31,
+                top = listOf("腿", "背"),
+                recent = listOf(
+                    GymPerson(uid = "u-4", nick = "Steve铁馆", parts = listOf("腿"), t = nowMs - 30 * 60_000.0, a = "bald")
+                )
+            ),
+            GymInfo(
+                id = "g-sh-1",
+                name = "静安举铁工坊",
+                city = "上海",
+                lat = 31.230,
+                lon = 121.452,
+                by = "Leo",
+                uid = "u-5",
+                total = 215,
+                checkins = 18,
+                week = 18,
+                month = 66,
+                top = listOf("胸", "手臂"),
+                recent = listOf(
+                    GymPerson(uid = "u-5", nick = "Leo卧推", parts = listOf("胸"), t = nowMs - 25 * 60_000.0, a = "cap"),
+                    GymPerson(uid = "u-6", nick = "阿杰", parts = listOf("手臂"), t = nowMs - 70 * 60_000.0, a = "robot")
+                )
+            ),
+            GymInfo(
+                id = "g-cd-1",
+                name = "太古里钢铁健身",
+                city = "成都",
+                lat = 30.658,
+                lon = 104.082,
+                by = "老张",
+                uid = "u-7",
+                total = 132,
+                checkins = 11,
+                week = 11,
+                month = 40,
+                top = listOf("背", "肩"),
+                recent = listOf(
+                    GymPerson(uid = "u-7", nick = "成都大力", parts = listOf("背"), t = nowMs - 55 * 60_000.0, a = "panda")
+                )
+            ),
+            GymInfo(
+                id = "g-sz-1",
+                name = "南山铁人训练营",
+                city = "深圳",
+                lat = 22.533,
+                lon = 113.930,
+                by = "陈教练",
+                uid = "u-8",
+                total = 160,
+                checkins = 12,
+                week = 12,
+                month = 44,
+                top = listOf("胸", "腿"),
+                recent = listOf(
+                    GymPerson(uid = "u-8", nick = "深蹲狂魔", parts = listOf("腿"), t = nowMs - 40 * 60_000.0, a = "bald")
+                )
+            )
+        )
+        val demoWorld = GymWorld(
+            t = nowMs,
+            weekPeople = 64,
+            weekGyms = 5,
+            monthPeople = 233,
+            monthGyms = 18,
+            allPeople = 787,
+            gyms = demoGyms
+        )
+        val demoGymState = GymState(
+            world = demoWorld,
+            location = LatLon(39.920, 116.453),
+            locPermissionGranted = true,
+            isPublic = true,
+            shareLevel = 2,
+            ugcAgreed = true,
+            lastGym = demoGyms[0].ref,
+            lifterChar = LifterChar.BOY,
+            uid = "demo-me",
+            seenCount = 10
+        )
 
         val todayWorkout = Workout(
             id = "demo-today",
@@ -80,7 +196,8 @@ class ScreenshotTest {
                 )
             ),
             note = "卧推手感很稳，胸肌拉伸到位",
-            mood = 4
+            mood = 4,
+            gym = demoGyms[0].ref
         )
         val oldWorkout1 = Workout(
             id = "demo-prev1",
@@ -186,7 +303,8 @@ class ScreenshotTest {
             hasDraft = true,
             activeDraft = todayWorkout,
             draftRestoredBanner = true,
-            restTimer = RestTimerState(running = true, totalSec = 90, remainingSec = 68, exerciseName = "卧推")
+            restTimer = RestTimerState(running = true, totalSec = 90, remainingSec = 68, exerciseName = "卧推"),
+            gymState = demoGymState
         )
     }
 
@@ -251,7 +369,8 @@ class ScreenshotTest {
                     onPasteBackupJson = {},
                     onClearData = { _, _, _, _ -> },
                     onRestoreClearedData = {},
-                    onClearToast = {}
+                    onClearToast = {},
+                    staticGlobeSpinDeg = 0.0
                 )
             }
         }
@@ -264,12 +383,11 @@ class ScreenshotTest {
     }
 
     @OptIn(ExperimentalMaterial3Api::class)
-    private fun captureLogBottomSheet(dark: Boolean, filename: String) {
+    private fun captureLogBottomSheet(dark: Boolean, filename: String, scrollDownTimes: Int = 0) {
         val st = demoState()
         composeRule.setContent {
             XTrainingTheme(forceDark = dark, forceChinese = true) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    // 底部露出 52dp 首页 + 半透明遮罩（还原 B2 全屏 ModalBottomSheet 视觉）
                     RootScreen(
                         state = st,
                         chosenParts = listOf("胸", "肩"),
@@ -327,7 +445,8 @@ class ScreenshotTest {
                         onPasteBackupJson = {},
                         onClearData = { _, _, _, _ -> },
                         onRestoreClearedData = {},
-                        onClearToast = {}
+                        onClearToast = {},
+                        staticGlobeSpinDeg = 0.0
                     )
                     Box(
                         modifier = Modifier
@@ -363,6 +482,10 @@ class ScreenshotTest {
             }
         }
         composeRule.waitForIdle()
+        repeat(scrollDownTimes) {
+            composeRule.onRoot().performTouchInput { swipeUp() }
+            composeRule.waitForIdle()
+        }
         composeRule.onRoot().captureRoboImage(filePath = "screenshots/$filename")
     }
 
@@ -429,6 +552,137 @@ class ScreenshotTest {
         composeRule.onRoot().captureRoboImage(filePath = "screenshots/$filename")
     }
 
+    @OptIn(ExperimentalMaterial3Api::class)
+    private fun captureGymPicker(dark: Boolean, filename: String) {
+        val st = demoState()
+        composeRule.setContent {
+            XTrainingTheme(forceDark = dark, forceChinese = true) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.42f))
+                    )
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(top = 48.dp)
+                            .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        BottomSheetDefaults.DragHandle()
+                        GymPickerSheetContent(
+                            selectedGym = st.activeDraft?.gym,
+                            gymState = st.gymState,
+                            onSelectGym = {},
+                            onSetPublic = {},
+                            onAgreeGuidelines = {},
+                            onRequestLocationPermission = {},
+                            onReverseGeocodeCity = { _, _ -> "北京" },
+                            onDismiss = {}
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage(filePath = "screenshots/$filename")
+    }
+
+    private fun captureGlobeScreen(filename: String, selectedGymId: String? = null) {
+        val st = demoState()
+        composeRule.setContent {
+            XTrainingTheme(forceDark = true, forceChinese = true) {
+                GlobeScreen(
+                    gymState = st.gymState,
+                    onClose = {},
+                    onRefresh = {},
+                    onMarkSeen = {},
+                    onOpenGymPage = {},
+                    onFetchUserToday = { null },
+                    onSubmitReport = { _, _ -> true },
+                    onBlockUser = { _, _ -> },
+                    onShowToast = {},
+                    onClearBadKeyError = {},
+                    initialSelectedGymId = selectedGymId,
+                    staticPreviewTimeSec = 0.0
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage(filePath = "screenshots/$filename")
+    }
+
+    private fun captureGymPage(dark: Boolean, filename: String) {
+        val st = demoState()
+        composeRule.setContent {
+            XTrainingTheme(forceDark = dark, forceChinese = true) {
+                GymPageScreen(
+                    gymId = "g-bj-1",
+                    gymState = st.gymState,
+                    onBack = {},
+                    onRefresh = {},
+                    onCheckInHere = {},
+                    onAgreeGuidelines = {},
+                    onRequestPickPhotoFromGallery = {},
+                    onRequestTakePhotoWithCamera = {},
+                    onRequestLocationPermission = {},
+                    onFixGymLocation = { _, _, _, _ -> true },
+                    onSubmitReport = { _, _ -> true },
+                    onBlockUser = { _, _ -> },
+                    onShowToast = {},
+                    staticPreview = true
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage(filePath = "screenshots/$filename")
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    private fun captureLifterPicker(dark: Boolean, filename: String) {
+        val st = demoState()
+        composeRule.setContent {
+            XTrainingTheme(forceDark = dark, forceChinese = true) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.42f))
+                    )
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        BottomSheetDefaults.DragHandle()
+                        LifterPickerSheetContent(
+                            selectedChar = st.gymState.lifterChar,
+                            onSelectChar = {},
+                            onDismiss = {},
+                            staticPreviewTimeSec = 0.0
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage(filePath = "screenshots/$filename")
+    }
+
     @Test fun shot01_home_light() = captureRootTab(0, dark = false, "01-home-light.png")
     @Test fun shot01_home_dark() = captureRootTab(0, dark = true, "01-home-dark.png")
 
@@ -450,12 +704,28 @@ class ScreenshotTest {
     @Test fun shot07_me_light() = captureRootTab(4, dark = false, "07-me-light.png")
     @Test fun shot07_me_dark() = captureRootTab(4, dark = true, "07-me-dark.png")
 
-    @Test fun shot08_me_settings_light() = captureRootTab(4, dark = false, "08-me-settings-light.png", scrollDownTimes = 3)
-    @Test fun shot08_me_settings_dark() = captureRootTab(4, dark = true, "08-me-settings-dark.png", scrollDownTimes = 3)
+    @Test fun shot08_me_settings_light() = captureRootTab(4, dark = false, "08-me-settings-light.png", scrollDownTimes = 4)
+    @Test fun shot08_me_settings_dark() = captureRootTab(4, dark = true, "08-me-settings-dark.png", scrollDownTimes = 4)
 
     @Test fun shot09_home_body_data_light() = captureRootTab(0, dark = false, "09-home-body-data-light.png", scrollDownTimes = 2)
     @Test fun shot09_home_body_data_dark() = captureRootTab(0, dark = true, "09-home-body-data-dark.png", scrollDownTimes = 2)
 
     @Test fun shot10_clear_data_light() = captureClearDataSheet(dark = false, "10-clear-data-light.png")
     @Test fun shot10_clear_data_dark() = captureClearDataSheet(dark = true, "10-clear-data-dark.png")
+
+    // v1.2 打卡地球 5 屏视觉验收截图（白天 / 夜间）
+    @Test fun shot11_log_location_light() = captureLogBottomSheet(dark = false, "11-log-location-light.png", scrollDownTimes = 3)
+    @Test fun shot11_log_location_dark() = captureLogBottomSheet(dark = true, "11-log-location-dark.png", scrollDownTimes = 3)
+
+    @Test fun shot12_gym_picker_light() = captureGymPicker(dark = false, "12-gym-picker-light.png")
+    @Test fun shot12_gym_picker_dark() = captureGymPicker(dark = true, "12-gym-picker-dark.png")
+
+    @Test fun shot13_globe_dark() = captureGlobeScreen("13-globe-dark.png")
+    @Test fun shot13_globe_selected_dark() = captureGlobeScreen("13-globe-selected-dark.png", selectedGymId = "g-sh-1")
+
+    @Test fun shot14_gym_page_light() = captureGymPage(dark = false, "14-gym-page-light.png")
+    @Test fun shot14_gym_page_dark() = captureGymPage(dark = true, "14-gym-page-dark.png")
+
+    @Test fun shot15_lifter_picker_light() = captureLifterPicker(dark = false, "15-lifter-picker-light.png")
+    @Test fun shot15_lifter_picker_dark() = captureLifterPicker(dark = true, "15-lifter-picker-dark.png")
 }

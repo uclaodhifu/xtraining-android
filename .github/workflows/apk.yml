@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. android-v1.1)'
+        description: 'Release tag (e.g. android-v1.2)'
         required: false
-        default: 'android-v1.1'
+        default: 'android-v1.2'
       capture_screenshots:
         description: 'Capture light/dark Compose screenshots via Roborazzi'
         required: false
@@ -75,7 +75,7 @@ jobs:
         run: |
           ./gradlew assembleRelease --stacktrace
           APK_SRC="app/build/outputs/apk/release/app-release.apk"
-          APK_OUT="XTraining-android-v1.1.apk"
+          APK_OUT="XTraining-android-v1.2.apk"
           cp "$APK_SRC" "$APK_OUT"
           SIZE_BYTES=$(stat -c%s "$APK_OUT")
           SIZE_MB=$(awk "BEGIN {printf \"%.2f\", $SIZE_BYTES / 1048576}")
@@ -101,42 +101,38 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: XTraining-android-v1.1-apk
-          path: XTraining-android-v1.1.apk
+          name: XTraining-android-v1.2-apk
+          path: XTraining-android-v1.2.apk
 
       - name: Upload Screenshots Artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: XTraining-android-v1.1-screenshots
+          name: XTraining-android-v1.2-screenshots
           path: screenshots_out/*.png
           if-no-files-found: ignore
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ inputs.tag || 'android-v1.1' }}
+          TAG_NAME: ${{ inputs.tag || 'android-v1.2' }}
         run: |
           cat << 'EOF' > release-notes.txt
-          X Training 安卓版 1.1（可直接覆盖 1.0 安装，数据保留）
-          - 全新 Pixel 风格界面，白天、夜间都重新调过颜色
-          - 换上新款斜体细线 X 应用图标（同步 iOS）
-          - 新增「热门」：每周健身热门视频榜，点一下直接跳抖音
-          - 开始训练改成从底部弹出，不会再跳到别的页面
-          - 训练自动保存：App 被关掉也不会丢，重开就能接着记
-          - 以前的训练可以修改和删除；「我」页新增最近训练，运动日历支持点击编辑
-          - 动作可以长按拖动排序；新增器械调整备注和挂片记录
-          - 进步页可以给每个动作设目标重量；修复曲线坐标轴日期与整数刻度显示
-          - 国行手机免装 Health Connect：支持手机自带硬件计步、手动记录昨晚睡眠与静息心率
-          - 休息可以选 1分30；全 App 加了震动反馈
-          - 可以清空数据，清完还能撤销
-          安装：手机上打开 APK，直接覆盖安装即可保留 1.0 全部记录。
+          X Training 安卓版 1.2 —— 打卡地球（可直接覆盖 1.0/1.1 安装，数据保留）
+          - 新增「打卡地球」：首页新增旋转小地球卡片，点开可拖动旋转、双指缩放、查看本周/本月/累计打卡健身房与人气聚类泡泡
+          - 像素小人上线：6 位像素铁馆角色 × 6 种训练动作，按所练部位站上地球；「我」页可随时切换自己的打卡小人
+          - 记录训练新增「本次训练地点」：支持搜索与按距离排序已有健身房、当前位置新建健身房、1.5km 自动匹配上次健身房、断网离线排队补传
+          - 新增「健身房主页」：查看本周/本月/累计打卡、最近在这练的人、上传健身房照片（审核展示）与纠正位置
+          - 点地球上的小人可看「TA 今天练什么」，支持 4 档训练公开设置（不公开/仅部位/公开动作/动作和重量），体重永不上传
+          - 新增「隐私与安全」：社区规则、举报、屏蔽与取消屏蔽、一键删除打卡地球服务器数据
+          - 零第三方地图 SDK、零 GMS 依赖，粗略定位坐标仅在本机换算距离
+          安装：手机上打开 APK，直接覆盖安装即可保留全部历史记录。
           EOF
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" XTraining-android-v1.1.apk --clobber
+            gh release upload "$TAG_NAME" XTraining-android-v1.2.apk --clobber
             gh release edit "$TAG_NAME" --notes-file release-notes.txt
           else
-            gh release create "$TAG_NAME" XTraining-android-v1.1.apk \
-              --title "X Training Android v1.1" \
+            gh release create "$TAG_NAME" XTraining-android-v1.2.apk \
+              --title "X Training Android v1.2" \
               --notes-file release-notes.txt
           fi

@@ -45,6 +45,8 @@ import androidx.compose.ui.zIndex
 import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.service.RestTimerState
 import com.kaigreen.xtraining.ui.UiState
+import com.kaigreen.xtraining.ui.globe.GymLocationCard
+import com.kaigreen.xtraining.ui.globe.GymPickerBottomSheet
 import com.kaigreen.xtraining.ui.theme.*
 import kotlin.math.abs
 
@@ -74,7 +76,12 @@ fun LogWorkoutBottomSheet(
     onStartRest: (Int, String) -> Unit,
     onSelectRestPreset: (Int) -> Unit,
     onAdjustRest: (Int) -> Unit,
-    onStopRest: () -> Unit
+    onStopRest: () -> Unit,
+    onSetGlobePublic: (Boolean) -> Unit = {},
+    onAgreeCommunityGuidelines: () -> Unit = {},
+    onRequestLocationPermission: () -> Unit = {},
+    onReverseGeocodeCity: suspend (Double, Double) -> String = { _, _ -> "" },
+    onRefreshGlobeIfNeeded: () -> Unit = {}
 ) {
     val draft = state.activeDraft ?: Workout(date = state.today)
     val blockDismiss = !state.isEditingExisting && draft.exercises.isNotEmpty()
@@ -111,7 +118,12 @@ fun LogWorkoutBottomSheet(
             onStartRest = onStartRest,
             onSelectRestPreset = onSelectRestPreset,
             onAdjustRest = onAdjustRest,
-            onStopRest = onStopRest
+            onStopRest = onStopRest,
+            onSetGlobePublic = onSetGlobePublic,
+            onAgreeCommunityGuidelines = onAgreeCommunityGuidelines,
+            onRequestLocationPermission = onRequestLocationPermission,
+            onReverseGeocodeCity = onReverseGeocodeCity,
+            onRefreshGlobeIfNeeded = onRefreshGlobeIfNeeded
         )
     }
 }
@@ -130,7 +142,12 @@ fun LogSheetContent(
     onStartRest: (Int, String) -> Unit,
     onSelectRestPreset: (Int) -> Unit,
     onAdjustRest: (Int) -> Unit,
-    onStopRest: () -> Unit
+    onStopRest: () -> Unit,
+    onSetGlobePublic: (Boolean) -> Unit = {},
+    onAgreeCommunityGuidelines: () -> Unit = {},
+    onRequestLocationPermission: () -> Unit = {},
+    onReverseGeocodeCity: suspend (Double, Double) -> String = { _, _ -> "" },
+    onRefreshGlobeIfNeeded: () -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     val isZh = LocalIsChinese.current
@@ -138,6 +155,7 @@ fun LogSheetContent(
     val view = LocalView.current
 
     var showPicker by remember { mutableStateOf(false) }
+    var showGymPicker by remember { mutableStateOf(false) }
     var detailExercise by remember { mutableStateOf<ExerciseInfo?>(null) }
     var setupEditingIndex by remember { mutableStateOf<Int?>(null) }
     var plateConfigExerciseName by remember { mutableStateOf<String?>(null) }
@@ -488,6 +506,19 @@ fun LogSheetContent(
                     )
                 }
 
+                // 本次训练地点卡（打卡地球，位于备注卡上方）
+                GymLocationCard(
+                    gym = draft.gym,
+                    gymState = state.gymState,
+                    onClick = {
+                        onRefreshGlobeIfNeeded()
+                        if (!state.gymState.locPermissionGranted && !state.gymState.locDenied) {
+                            onRequestLocationPermission()
+                        }
+                        showGymPicker = true
+                    }
+                )
+
                 // 心情与备注卡
                 GlassCard {
                     Row(
@@ -588,6 +619,22 @@ fun LogSheetContent(
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp)
+        )
+    }
+
+    // 选健身房底部面板（打卡地球）
+    if (showGymPicker) {
+        GymPickerBottomSheet(
+            selectedGym = draft.gym,
+            gymState = state.gymState,
+            onSelectGym = { picked ->
+                onUpdateDraft { it.copy(gym = picked) }
+            },
+            onSetPublic = onSetGlobePublic,
+            onAgreeGuidelines = onAgreeCommunityGuidelines,
+            onRequestLocationPermission = onRequestLocationPermission,
+            onReverseGeocodeCity = onReverseGeocodeCity,
+            onDismiss = { showGymPicker = false }
         )
     }
 
