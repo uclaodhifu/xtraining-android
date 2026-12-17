@@ -444,21 +444,21 @@ fun GlobeScreen(
             )
 
             // 聚类泡泡与单个健身房标注（按深度由远及近绘制）
-            val pinBoxHalfW = with(density) { 64.dp.toPx() }
-            val pinBoxH = with(density) { 126.dp.toPx() }
+            val pinBoxHalfW = with(density) { 68.dp.toPx() }
+            val pinBoxH = with(density) { 144.dp.toPx() }
             val sortedClusters = remember(clusters) { clusters.sortedBy { it.dep } }
 
             sortedClusters.forEach { cluster ->
                 val scale = (0.7 + 0.3 * cluster.dep).toFloat()
                 val alpha = ((cluster.dep - 0.15) * 4.0).coerceIn(0.0, 1.0).toFloat()
                 val px = (cluster.pt.x - pinBoxHalfW).roundToInt()
-                val py = (cluster.pt.y - pinBoxH + with(density) { 18.dp.toPx() }).roundToInt()
+                val py = (cluster.pt.y - pinBoxH + with(density) { 26.dp.toPx() }).roundToInt()
 
                 Box(
                     modifier = Modifier
                         .offset { IntOffset(px, py) }
-                        .width(128.dp)
-                        .height(126.dp)
+                        .width(136.dp)
+                        .height(144.dp)
                         .graphicsLayer {
                             scaleX = scale
                             scaleY = scale
