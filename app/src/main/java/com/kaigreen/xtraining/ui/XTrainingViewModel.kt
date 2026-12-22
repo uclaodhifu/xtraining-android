@@ -66,6 +66,7 @@ data class UiState(
     val pendingSummary: PendingSummaryState? = null,
     val activeSetId: String? = null,
     val logUndoItem: UndoItem? = null,
+    val homeUndoItem: UndoItem? = null,
     val scrollToExerciseId: String? = null,
     val draftRestoredBanner: Boolean = false,
     val showLogSheet: Boolean = false,
@@ -217,6 +218,7 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
     private val _lastRestTrigger = MutableStateFlow<EntryFlowLogic.RestTrigger?>(null)
     private val _autoRestFired = MutableStateFlow<Set<String>>(emptySet())
     private val _logUndoItem = MutableStateFlow<UndoItem?>(null)
+    private val _homeUndoItem = MutableStateFlow<UndoItem?>(null)
     private val _scrollToExerciseId = MutableStateFlow<String?>(null)
     private val _pendingSummary = MutableStateFlow<PendingSummaryState?>(null)
 
@@ -265,12 +267,12 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         _lastDoneExerciseId,
         _lastRestTrigger,
         _autoRestFired,
-        _logUndoItem,
+        combine(_logUndoItem, _homeUndoItem) { logU, homeU -> logU to homeU },
         combine(_scrollToExerciseId, activeWorkoutRepo.activeTimedRun, _pendingSummary) { scrollEx, timedRun, summary ->
             Triple(scrollEx, timedRun, summary)
         }
-    ) { lastEx, trig, fired, undo, extra ->
-        FlowTrackBundle(lastEx, trig, fired, undo, extra.first, extra.second, extra.third)
+    ) { lastEx, trig, fired, undos, extra ->
+        FlowTrackBundle(lastEx, trig, fired, undos.first, undos.second, extra.first, extra.second, extra.third)
     }
 
     private val logSheetOverlay = combine(
@@ -340,6 +342,7 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
             pendingSummary = ov.track.pendingSummary,
             activeSetId = activeSetId,
             logUndoItem = ov.track.logUndoItem,
+            homeUndoItem = ov.track.homeUndoItem,
             scrollToExerciseId = ov.track.scrollToExerciseId,
             draftRestoredBanner = ov.draftRestoredBanner,
             showLogSheet = ov.showLogSheet,
@@ -388,6 +391,7 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         val lastRestTrigger: EntryFlowLogic.RestTrigger?,
         val autoRestFired: Set<String>,
         val logUndoItem: UndoItem?,
+        val homeUndoItem: UndoItem?,
         val scrollToExerciseId: String?,
         val activeTimedRun: ActiveTimedRun?,
         val pendingSummary: PendingSummaryState?
@@ -457,11 +461,15 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun refreshRemoteFeeds() {
         viewModelScope.launch {
-            launch { EventsCdn.fetchEvents()?.events?.takeIf { it.isNotEmpty() }?.let { _events.value = it } }
-            launch { _liveStatus.value = EventsCdn.fetchLiveStatus() }
+            if (FeatureFlags.racesTab) {
+                launch { EventsCdn.fetchEvents()?.events?.takeIf { it.isNotEmpty() }?.let { _events.value = it } }
+                launch { _liveStatus.value = EventsCdn.fetchLiveStatus() }
+            }
             launch { EventsCdn.fetchScience()?.let { _science.value = it } }
             launch { EventsCdn.fetchBuiltinFoods()?.takeIf { it.isNotEmpty() }?.let { _builtinFoods.value = it } }
-            launch { refreshDouyinRank(force = false) }
+            if (FeatureFlags.hotTab) {
+                launch { refreshDouyinRank(force = false) }
+            }
         }
     }
 
@@ -545,6 +553,79 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun dismissLogUndo() {
         _logUndoItem.value = null
+    }
+
+    fun dismissHomeUndo() {
+        _homeUndoItem.value = null
+    }
+
+    /** 首页记喝水（只存本机；支持跨零点精准撤销回原来那天，连加两杯再撤销只扣最后一杯） */
+    fun logWaterWithUndo(ml: Int, day: String = Day.today) {
+        if (ml <= 0) return
+        val capturedDay = day
+        val isZh = Locale.getDefault().language.startsWith("zh")
+        viewModelScope.launch { settingsStore.addWater(capturedDay, ml) }
+        _homeUndoItem.value = UndoItem(
+            message = if (isZh) "已记喝水 +$ml ml" else "Logged +$ml ml water",
+            restore = {
+                viewModelScope.launch { settingsStore.addWater(capturedDay, -ml) }
+            }
+        )
+    }
+
+    /** 首页「今天还差」直接勾选补剂（支持撤销：把打卡记录、剩余量、对应饮食记录一起还原） */
+    fun takeSupplementFromHomeWithUndo(supp: Supplement, day: String = Day.today) {
+        val capturedDay = day
+        val origRemaining = supp.remaining
+        val delta = max(1, ceil(supp.dose).toInt())
+        val isZh = Locale.getDefault().language.startsWith("zh")
+        viewModelScope.launch {
+            dao.upsertIntakeLog(IntakeLog(date = capturedDay, supplementId = supp.id, status = IntakeStatus.taken).toEntity())
+            origRemaining?.let { rem ->
+                dao.upsertSupplement(supp.copy(remaining = max(0, rem - delta)).toEntity())
+            }
+            val nut = supp.nutrition ?: SupplementRules.presetNutritionForSupplement(supp.name)
+            if (nut != null && nut.kcal > 0.0) {
+                val entry = MealEntry(
+                    day = capturedDay,
+                    meal = supp.slot.mappedDietMeal,
+                    name = supp.name,
+                    grams = 100.0,
+                    total = nut,
+                    source = "supplement",
+                    supplementId = supp.id,
+                    unitLabel = "${WU.fmtNum(supp.dose)} ${supp.perServing}"
+                )
+                dao.upsertMealEntry(entry.toEntity())
+            }
+        }
+        _homeUndoItem.value = UndoItem(
+            message = if (isZh) "已打卡 ${supp.name}" else "Taken ${supp.name}",
+            restore = {
+                viewModelScope.launch {
+                    dao.deleteIntakeLog(capturedDay, supp.id)
+                    origRemaining?.let { rem ->
+                        dao.upsertSupplement(supp.copy(remaining = rem).toEntity())
+                    }
+                    dao.deleteMealEntriesForSupplement(capturedDay, "%\"supplementId\":\"${supp.id}\"%")
+                }
+            }
+        )
+    }
+
+    fun setHomeLayout(orderRaw: String, hiddenRaw: String) =
+        viewModelScope.launch { settingsStore.setHomeLayout(orderRaw, hiddenRaw) }
+
+    fun setMood(entry: MoodEntry) =
+        viewModelScope.launch { settingsStore.setMood(entry) }
+
+    fun setHabitLayout(orderRaw: String, hiddenRaw: String) =
+        viewModelScope.launch { settingsStore.setHabitLayout(orderRaw, hiddenRaw) }
+
+    /** 从首页练中「今天的动作」点击某一行，打开记录页并滚到对应动作 */
+    fun openLogSheetScrolledToExercise(exId: String) {
+        openNewOrTodayWorkoutSheet()
+        _scrollToExerciseId.value = exId
     }
 
     fun openNewOrTodayWorkoutSheet(initialParts: List<String>? = null) {

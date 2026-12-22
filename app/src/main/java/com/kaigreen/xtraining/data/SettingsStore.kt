@@ -69,6 +69,12 @@ data class UserSettings(
     val plateConfigs: Map<String, PlateCfg> = emptyMap(),
     val exerciseTargets: Map<String, Double> = emptyMap(),
     val timedMap: Map<String, Boolean> = emptyMap(),
+    val homeOrderRaw: String = "",
+    val homeHiddenRaw: String = "",
+    val waterByDay: Map<String, Int> = emptyMap(),
+    val moodByDay: Map<String, MoodEntry> = emptyMap(),
+    val habitOrderRaw: String = "",
+    val habitHiddenRaw: String = "",
     val xiaomiStepTipShown: Boolean = false
 )
 
@@ -104,6 +110,12 @@ class SettingsStore(private val context: Context) {
         val PLATE_CFG = stringPreferencesKey("xt.plateCfg")
         val TARGETS = stringPreferencesKey("xt.targets")
         val TIMED_MAP = stringPreferencesKey("xt.timedMap")
+        val HOME_ORDER = stringPreferencesKey("home.layout.order")
+        val HOME_HIDDEN = stringPreferencesKey("home.layout.hidden")
+        val WATER_BY_DAY = stringPreferencesKey("xt.waterByDay")
+        val MOOD_BY_DAY = stringPreferencesKey("xt.moodByDay")
+        val HABIT_ORDER = stringPreferencesKey("xt.habitOrder")
+        val HABIT_HIDDEN = stringPreferencesKey("xt.habitHidden")
         val XIAOMI_TIP_SHOWN = booleanPreferencesKey("xt.xiaomiStepTipShown")
     }
 
@@ -140,6 +152,14 @@ class SettingsStore(private val context: Context) {
             runCatching { json.decodeFromString<Map<String, Boolean>>(it) }.getOrNull()
         } ?: emptyMap()
 
+        val waterByDay = p[Keys.WATER_BY_DAY]?.let {
+            runCatching { json.decodeFromString<Map<String, Int>>(it) }.getOrNull()
+        } ?: emptyMap()
+
+        val moodByDay = p[Keys.MOOD_BY_DAY]?.let {
+            runCatching { json.decodeFromString<Map<String, MoodEntry>>(it) }.getOrNull()
+        } ?: emptyMap()
+
         UserSettings(
             nickname = p[Keys.NICKNAME] ?: "",
             avatarUri = p[Keys.AVATAR_URI]?.takeIf { it.isNotBlank() },
@@ -170,6 +190,12 @@ class SettingsStore(private val context: Context) {
             plateConfigs = plateCfgs,
             exerciseTargets = targets,
             timedMap = timedMap,
+            homeOrderRaw = p[Keys.HOME_ORDER] ?: "",
+            homeHiddenRaw = p[Keys.HOME_HIDDEN] ?: "",
+            waterByDay = waterByDay,
+            moodByDay = moodByDay,
+            habitOrderRaw = p[Keys.HABIT_ORDER] ?: "",
+            habitHiddenRaw = p[Keys.HABIT_HIDDEN] ?: "",
             xiaomiStepTipShown = p[Keys.XIAOMI_TIP_SHOWN] ?: false
         )
     }
@@ -347,6 +373,51 @@ class SettingsStore(private val context: Context) {
         val encoded = json.encodeToString(map)
         serviceMirrorPrefs.edit().putString("timedMap", encoded).apply()
         context.settingsDataStore.edit { it[Keys.TIMED_MAP] = encoded }
+    }
+
+    suspend fun setHomeLayout(orderRaw: String, hiddenRaw: String) {
+        context.settingsDataStore.edit {
+            it[Keys.HOME_ORDER] = orderRaw
+            it[Keys.HOME_HIDDEN] = hiddenRaw
+        }
+    }
+
+    /** 喝水只存本机，不写 Health Connect；按具体 day 加减，跨零点撤销精准扣原来那天 */
+    suspend fun addWater(day: String, deltaMl: Int) {
+        context.settingsDataStore.edit { p ->
+            val map = p[Keys.WATER_BY_DAY]?.let {
+                runCatching { json.decodeFromString<Map<String, Int>>(it) }.getOrNull()
+            }?.toMutableMap() ?: mutableMapOf()
+            val next = ((map[day] ?: 0) + deltaMl).coerceAtLeast(0)
+            if (next == 0) map.remove(day) else map[day] = next
+            p[Keys.WATER_BY_DAY] = json.encodeToString(map)
+        }
+    }
+
+    suspend fun setWaterByDay(map: Map<String, Int>) {
+        context.settingsDataStore.edit { it[Keys.WATER_BY_DAY] = json.encodeToString(map) }
+    }
+
+    /** 今日心情只存本机 */
+    suspend fun setMood(entry: MoodEntry) {
+        context.settingsDataStore.edit { p ->
+            val map = p[Keys.MOOD_BY_DAY]?.let {
+                runCatching { json.decodeFromString<Map<String, MoodEntry>>(it) }.getOrNull()
+            }?.toMutableMap() ?: mutableMapOf()
+            map[entry.day] = entry
+            p[Keys.MOOD_BY_DAY] = json.encodeToString(map)
+        }
+    }
+
+    suspend fun setMoodByDay(map: Map<String, MoodEntry>) {
+        context.settingsDataStore.edit { it[Keys.MOOD_BY_DAY] = json.encodeToString(map) }
+    }
+
+    suspend fun setHabitLayout(orderRaw: String, hiddenRaw: String) {
+        context.settingsDataStore.edit {
+            it[Keys.HABIT_ORDER] = orderRaw
+            it[Keys.HABIT_HIDDEN] = hiddenRaw
+        }
     }
 
     suspend fun markXiaomiStepTipShown() {

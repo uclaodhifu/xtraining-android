@@ -25,6 +25,7 @@ import androidx.core.content.FileProvider
 import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.kaigreen.xtraining.data.HabitKind
 import com.kaigreen.xtraining.data.HealthConnectionState
 import com.kaigreen.xtraining.data.globe.GymStore
 import com.kaigreen.xtraining.model.Day
@@ -319,6 +320,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            fun handleRequestExtraHabitHcPermission(kind: HabitKind) {
+                val repo = viewModel.healthRepo
+                if (!repo.isSdkAvailable()) return
+                val perm = repo.permissionForHabit(kind)
+                if (perm.isNotEmpty()) {
+                    runCatching { healthLauncher.launch(perm) }
+                }
+            }
+
             XTrainingTheme(
                 appearance = state.settings.appearance,
                 skin = state.settings.skin
@@ -358,6 +368,14 @@ class MainActivity : ComponentActivity() {
                     onStopTimedRun = viewModel::stopTimedRunAndSave,
                     onSetTimedExercise = viewModel::setTimedExercise,
                     onOpenReadOnlySummary = viewModel::openReadOnlySummary,
+                    onOpenExerciseInLog = viewModel::openLogSheetScrolledToExercise,
+                    onAddWater = { ml -> viewModel.logWaterWithUndo(ml) },
+                    onCheckSupplementFromHome = { supp -> viewModel.takeSupplementFromHomeWithUndo(supp) },
+                    onDismissHomeUndo = viewModel::dismissHomeUndo,
+                    onSaveHomeLayout = viewModel::setHomeLayout,
+                    onSaveMood = viewModel::setMood,
+                    onSaveHabitLayout = viewModel::setHabitLayout,
+                    onRequestExtraHabitHcPermission = ::handleRequestExtraHabitHcPermission,
                     onReturnFromSummaryToEdit = viewModel::returnFromSummaryToEdit,
                     onUpdateSummaryMood = viewModel::updatePendingSummaryMood,
                     onUpdateSummaryNote = viewModel::updatePendingSummaryNote,

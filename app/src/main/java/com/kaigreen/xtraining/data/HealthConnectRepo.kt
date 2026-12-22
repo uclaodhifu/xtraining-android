@@ -11,10 +11,13 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
+import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.Vo2MaxRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
@@ -60,7 +63,10 @@ data class HealthSnapshot(
     val sleep7Nights: List<SleepNight> = emptyList(),
     val latestHeartRateBpm: Long? = null,
     val restingHeartRateBpm: Long? = null,
-    val latestWeightKg: Double? = null
+    val latestWeightKg: Double? = null,
+    val todayActiveKcal: Double? = null,
+    val todayExerciseMinutes: Int? = null,
+    val latestVo2Max: Double? = null
 )
 
 /**
@@ -195,6 +201,14 @@ class HealthConnectRepo(private val context: Context) {
         HealthPermission.getReadPermission(HeartRateRecord::class),
         HealthPermission.getReadPermission(RestingHeartRateRecord::class)
     )
+
+    /** 新增读取权限（活动千卡、锻炼、最大摄氧量）：只在用户打开对应习惯时按需申请 */
+    fun permissionForHabit(kind: HabitKind): Set<String> = when (kind) {
+        HabitKind.ACTIVE_KCAL -> setOf(HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class))
+        HabitKind.EXERCISE_MIN -> setOf(HealthPermission.getReadPermission(ExerciseSessionRecord::class))
+        HabitKind.VO2_MAX -> setOf(HealthPermission.getReadPermission(Vo2MaxRecord::class))
+        else -> emptySet()
+    }
 
     fun isSdkAvailable(): Boolean = runCatching {
         HealthConnectClient.getSdkStatus(context) == HealthConnectClient.SDK_AVAILABLE
@@ -346,6 +360,40 @@ class HealthConnectRepo(private val context: Context) {
             }.getOrNull()
         } else null
 
+        val todayStart = todayDate.atStartOfDay(zone).toInstant()
+        val todayEnd = todayDate.plusDays(1).atStartOfDay(zone).toInstant()
+
+        val activeKcal = if (HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class) in granted) {
+            runCatching {
+                val agg = client.aggregate(
+                    AggregateRequest(
+                        metrics = setOf(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL),
+                        timeRangeFilter = TimeRangeFilter.between(todayStart, todayEnd)
+                    )
+                )
+                agg[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories
+            }.getOrNull()
+        } else null
+
+        val exerciseMin = if (HealthPermission.getReadPermission(ExerciseSessionRecord::class) in granted) {
+            runCatching {
+                val recs = client.readRecords(
+                    ReadRecordsRequest(ExerciseSessionRecord::class, TimeRangeFilter.between(todayStart, todayEnd))
+                ).records
+                val sec = recs.sumOf { (it.endTime.epochSecond - it.startTime.epochSecond).coerceAtLeast(0L) }
+                if (sec > 0L) ((sec + 30L) / 60L).toInt() else null
+            }.getOrNull()
+        } else null
+
+        val vo2Max = if (HealthPermission.getReadPermission(Vo2MaxRecord::class) in granted) {
+            runCatching {
+                val monthAgo = todayDate.minusDays(90).atStartOfDay(zone).toInstant()
+                client.readRecords(
+                    ReadRecordsRequest(Vo2MaxRecord::class, TimeRangeFilter.between(monthAgo, now))
+                ).records.maxByOrNull { it.time }?.vo2MillilitersPerMinuteKilogram
+            }.getOrNull()
+        } else null
+
         HealthSnapshot(
             state = HealthConnectionState.CONNECTED,
             todaySteps = steps7.lastOrNull()?.second,
@@ -354,7 +402,10 @@ class HealthConnectRepo(private val context: Context) {
             sleep7Nights = sleep7,
             latestHeartRateBpm = latestHr,
             restingHeartRateBpm = latestRhr,
-            latestWeightKg = latestWeight
+            latestWeightKg = latestWeight,
+            todayActiveKcal = activeKcal,
+            todayExerciseMinutes = exerciseMin,
+            latestVo2Max = vo2Max
         )
     }
 }

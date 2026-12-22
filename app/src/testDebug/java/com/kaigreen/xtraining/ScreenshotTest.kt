@@ -24,6 +24,7 @@ import com.kaigreen.xtraining.service.RestTimerState
 import com.kaigreen.xtraining.ui.RootScreen
 import com.kaigreen.xtraining.ui.UiState
 import com.kaigreen.xtraining.ui.diet.DietScreen
+import com.kaigreen.xtraining.ui.exlib.ExerciseDetailOverlay
 import com.kaigreen.xtraining.ui.globe.*
 import com.kaigreen.xtraining.ui.log.LogSheetContent
 import com.kaigreen.xtraining.ui.log.WorkoutSummary
@@ -326,8 +327,14 @@ class ScreenshotTest {
         )
     }
 
-    private fun captureRootTab(tab: Int, dark: Boolean, filename: String, scrollDownTimes: Int = 0) {
-        val st = demoState()
+    private fun captureRootTab(
+        tab: Int,
+        dark: Boolean,
+        filename: String,
+        scrollDownTimes: Int = 0,
+        stateOverride: UiState? = null
+    ) {
+        val st = stateOverride ?: demoState()
         composeRule.setContent {
             XTrainingTheme(forceDark = dark, forceChinese = true) {
                 RootScreen(
@@ -701,32 +708,104 @@ class ScreenshotTest {
         composeRule.onRoot().captureRoboImage(filePath = "screenshots/$filename")
     }
 
+    private fun captureExerciseDetail(dark: Boolean, filename: String) {
+        val st = demoState()
+        val bench = ExerciseLib.findExact("卧推")!!
+        composeRule.setContent {
+            XTrainingTheme(forceDark = dark, forceChinese = true) {
+                ExerciseDetailOverlay(
+                    info = bench,
+                    state = st,
+                    onBack = {},
+                    staticFrameIndex = 0
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage(filePath = "screenshots/$filename")
+    }
+
     @Test fun shot01_home_light() = captureRootTab(0, dark = false, "01-home-light.png")
     @Test fun shot01_home_dark() = captureRootTab(0, dark = true, "01-home-dark.png")
 
     @Test fun shot02_log_sheet_light() = captureLogBottomSheet(dark = false, "02-log-sheet-light.png")
     @Test fun shot02_log_sheet_dark() = captureLogBottomSheet(dark = true, "02-log-sheet-dark.png")
 
-    @Test fun shot03_hot_light() = captureRootTab(2, dark = false, "03-hot-light.png")
-    @Test fun shot03_hot_dark() = captureRootTab(2, dark = true, "03-hot-dark.png")
+    // v1.3 4 格底栏：0=首页 / 1=动作库 / 2=进步 / 3=我
+    @Test fun shot03_exlib_light() = captureRootTab(1, dark = false, "03-exlib-light.png")
+    @Test fun shot03_exlib_dark() = captureRootTab(1, dark = true, "03-exlib-dark.png")
 
-    @Test fun shot04_progress_light() = captureRootTab(3, dark = false, "04-progress-light.png")
-    @Test fun shot04_progress_dark() = captureRootTab(3, dark = true, "04-progress-dark.png")
+    @Test fun shot04_progress_light() = captureRootTab(2, dark = false, "04-progress-light.png")
+    @Test fun shot04_progress_dark() = captureRootTab(2, dark = true, "04-progress-dark.png")
 
-    @Test fun shot05_races_light() = captureRootTab(1, dark = false, "05-races-light.png")
-    @Test fun shot05_races_dark() = captureRootTab(1, dark = true, "05-races-dark.png")
+    @Test fun shot05_exlib_detail_light() = captureExerciseDetail(dark = false, "05-exlib-detail-light.png")
+    @Test fun shot05_exlib_detail_dark() = captureExerciseDetail(dark = true, "05-exlib-detail-dark.png")
 
     @Test fun shot06_diet_light() = captureDiet(dark = false, "06-diet-light.png")
     @Test fun shot06_diet_dark() = captureDiet(dark = true, "06-diet-dark.png")
 
-    @Test fun shot07_me_light() = captureRootTab(4, dark = false, "07-me-light.png")
-    @Test fun shot07_me_dark() = captureRootTab(4, dark = true, "07-me-dark.png")
+    @Test fun shot07_me_light() = captureRootTab(3, dark = false, "07-me-light.png")
+    @Test fun shot07_me_dark() = captureRootTab(3, dark = true, "07-me-dark.png")
 
-    @Test fun shot08_me_settings_light() = captureRootTab(4, dark = false, "08-me-settings-light.png", scrollDownTimes = 4)
-    @Test fun shot08_me_settings_dark() = captureRootTab(4, dark = true, "08-me-settings-dark.png", scrollDownTimes = 4)
+    @Test fun shot08_me_settings_light() = captureRootTab(3, dark = false, "08-me-settings-light.png", scrollDownTimes = 4)
+    @Test fun shot08_me_settings_dark() = captureRootTab(3, dark = true, "08-me-settings-dark.png", scrollDownTimes = 4)
 
     @Test fun shot09_home_body_data_light() = captureRootTab(0, dark = false, "09-home-body-data-light.png", scrollDownTimes = 2)
     @Test fun shot09_home_body_data_dark() = captureRootTab(0, dark = true, "09-home-body-data-dark.png", scrollDownTimes = 2)
+
+    @Test fun shot18_home_before_light() {
+        val base = demoState()
+        val beforeState = base.copy(
+            workouts = base.workouts.drop(1),
+            hasDraft = false,
+            activeDraft = null,
+            settings = base.settings.copy(
+                waterByDay = mapOf(base.today to 750),
+                moodByDay = mapOf(base.today to MoodEntry(base.today, MoodLevel.GOOD, listOf("sleptWell")))
+            )
+        )
+        captureRootTab(0, dark = false, "18-home-before-light.png", stateOverride = beforeState)
+    }
+
+    @Test fun shot18_home_before_dark() {
+        val base = demoState()
+        val beforeState = base.copy(
+            workouts = base.workouts.drop(1),
+            hasDraft = false,
+            activeDraft = null,
+            settings = base.settings.copy(
+                waterByDay = mapOf(base.today to 750),
+                moodByDay = mapOf(base.today to MoodEntry(base.today, MoodLevel.GOOD, listOf("sleptWell")))
+            )
+        )
+        captureRootTab(0, dark = true, "18-home-before-dark.png", stateOverride = beforeState)
+    }
+
+    @Test fun shot19_home_after_light() {
+        val base = demoState()
+        val afterState = base.copy(
+            hasDraft = false,
+            activeDraft = null,
+            settings = base.settings.copy(
+                doneDays = setOf(base.today),
+                waterByDay = mapOf(base.today to 1250)
+            )
+        )
+        captureRootTab(0, dark = false, "19-home-after-light.png", stateOverride = afterState)
+    }
+
+    @Test fun shot19_home_after_dark() {
+        val base = demoState()
+        val afterState = base.copy(
+            hasDraft = false,
+            activeDraft = null,
+            settings = base.settings.copy(
+                doneDays = setOf(base.today),
+                waterByDay = mapOf(base.today to 1250)
+            )
+        )
+        captureRootTab(0, dark = true, "19-home-after-dark.png", stateOverride = afterState)
+    }
 
     @Test fun shot10_clear_data_light() = captureClearDataSheet(dark = false, "10-clear-data-light.png")
     @Test fun shot10_clear_data_dark() = captureClearDataSheet(dark = true, "10-clear-data-dark.png")
