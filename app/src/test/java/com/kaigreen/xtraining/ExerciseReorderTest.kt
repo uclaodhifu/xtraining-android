@@ -2,6 +2,7 @@ package com.kaigreen.xtraining
 
 import com.kaigreen.xtraining.model.Exercise
 import com.kaigreen.xtraining.model.moveItem
+import com.kaigreen.xtraining.ui.log.ExerciseReorderMath
 import com.kaigreen.xtraining.ui.progress.ChartScaleMath
 import org.junit.Assert.*
 import org.junit.Test
@@ -28,6 +29,58 @@ class ExerciseReorderTest {
         assertEquals(movedUp, movedUp.moveItem(1, 1))
         assertEquals(movedUp, movedUp.moveItem(-1, 2))
         assertEquals(movedUp, movedUp.moveItem(0, 99))
+    }
+
+    @Test
+    fun resolveSwapsHandlesVariableHeightsMultiSlotFirstToLastAndLastToFirst() {
+        val items = listOf("A", "B", "C", "D")
+        // 不同高度卡片（例如 1 组、5 组、2 组、4 组）
+        val heights = listOf(120f, 340f, 180f, 260f)
+        val spacing = 20f
+
+        // 1. 拖动 A 向下未过 B 中心（阈值 = (120+340)/2 + 20 = 250）：不换位
+        val noSwap = ExerciseReorderMath.resolveSwaps(items, heights, currentIndex = 0, offsetY = 249f, spacingPx = spacing)
+        assertEquals(0, noSwap.swapCount)
+        assertEquals(0, noSwap.index)
+        assertEquals(items, noSwap.items)
+        assertEquals(249f, noSwap.offsetY, 0.01f)
+
+        // 2. 拖动 A 一次跨越多格从头拖到尾（模拟单次长按持续下拖）
+        var curItems = items
+        var curHeights = heights
+        var curIdx = 0
+        var curOff = 0f
+        repeat(30) {
+            curOff += 35f
+            val res = ExerciseReorderMath.resolveSwaps(curItems, curHeights, curIdx, curOff, spacing)
+            if (res.swapCount > 0) {
+                // 同步更新高度顺序
+                val movedH = curHeights[curIdx]
+                val mutableH = curHeights.toMutableList()
+                mutableH.removeAt(curIdx)
+                mutableH.add(res.index, movedH)
+                curHeights = mutableH
+            }
+            curItems = res.items
+            curIdx = res.index
+            curOff = res.offsetY
+        }
+        assertEquals(listOf("B", "C", "D", "A"), curItems)
+        assertEquals(3, curIdx)
+
+        // 3. 大幅度单帧位移直接从尾拖到头
+        val tailToHead = ExerciseReorderMath.resolveSwaps(
+            items = listOf("B", "C", "D", "A"),
+            heights = listOf(340f, 180f, 260f, 120f),
+            currentIndex = 3,
+            offsetY = -900f,
+            spacingPx = spacing
+        )
+        assertEquals(3, tailToHead.swapCount)
+        assertEquals(0, tailToHead.index)
+        assertEquals(listOf("A", "B", "C", "D"), tailToHead.items)
+        // 补偿后位置连续：-900 + (260+20) + (180+20) + (340+20) = -60
+        assertEquals(-60f, tailToHead.offsetY, 0.01f)
     }
 
     @Test

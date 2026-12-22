@@ -29,12 +29,82 @@ import androidx.compose.ui.unit.sp
 import com.kaigreen.xtraining.data.globe.ChinaCoord
 import com.kaigreen.xtraining.data.globe.GlobeCities
 import com.kaigreen.xtraining.data.globe.GymState
+import com.kaigreen.xtraining.data.globe.LatLon
 import com.kaigreen.xtraining.data.globe.NickFilter
+import com.kaigreen.xtraining.data.globe.PreciseLocationResult
 import com.kaigreen.xtraining.model.DataVocab
 import com.kaigreen.xtraining.model.GymCandidate
+import com.kaigreen.xtraining.model.GymInfo
 import com.kaigreen.xtraining.model.GymRef
 import com.kaigreen.xtraining.ui.theme.*
 import kotlinx.coroutines.launch
+
+/**
+ * 健身房选择列表过滤与排序纯函数：
+ * - 无搜索词且有定位：只显示 5 公里内的健身房，但已选中的那家始终保留；按距离近→远排序
+ * - 输入搜索词时：不限距离，按名称/中英文城市过滤
+ * - 无定位时：不过滤距离，按人气（本周/累计）排序
+ */
+object GymPickerLogic {
+    const val NEARBY_RADIUS_METERS: Double = 5_000.0
+
+    fun isSameGym(a: GymRef, b: GymRef?): Boolean {
+        if (b == null) return false
+        if (a.id.isNotBlank() && b.id.isNotBlank()) return a.id == b.id
+        return a.name == b.name && a.city == b.city
+    }
+
+    fun filterAndSort(
+        gyms: List<GymInfo>,
+        location: LatLon?,
+        query: String,
+        selectedGym: GymRef?
+    ): List<GymCandidate> {
+        val q = query.trim().lowercase()
+        val mapped = gyms.map { g ->
+            val dist = location?.let { ChinaCoord.distanceMeters(it.lat, it.lon, g.lat, g.lon) }
+            GymCandidate(
+                ref = g.ref,
+                totalCount = g.total,
+                weekCount = g.week,
+                cover = g.cover,
+                distMeters = dist
+            )
+        }.filter { c ->
+            if (q.isEmpty()) {
+                if (location == null) {
+                    true
+                } else {
+                    val withinRadius = (c.distMeters ?: Double.MAX_VALUE) <= NEARBY_RADIUS_METERS
+                    withinRadius || isSameGym(c.ref, selectedGym)
+                }
+            } else {
+                val cityEn = DataVocab.city(c.ref.city, false).lowercase()
+                c.ref.name.lowercase().contains(q) ||
+                    c.ref.city.lowercase().contains(q) ||
+                    cityEn.contains(q)
+            }
+        }
+
+        val sorted = if (location != null) {
+            mapped.sortedWith(compareBy<GymCandidate> { it.distMeters ?: Double.MAX_VALUE }.thenByDescending { it.weekCount })
+        } else {
+            mapped.sortedWith(compareByDescending<GymCandidate> { it.weekCount }.thenByDescending { it.totalCount })
+        }
+
+        if (selectedGym != null &&
+            sorted.none { isSameGym(it.ref, selectedGym) } &&
+            (q.isEmpty() ||
+                selectedGym.name.lowercase().contains(q) ||
+                selectedGym.city.lowercase().contains(q) ||
+                DataVocab.city(selectedGym.city, false).lowercase().contains(q))
+        ) {
+            val dist = location?.let { ChinaCoord.distanceMeters(it.lat, it.lon, selectedGym.lat, selectedGym.lon) }
+            return listOf(GymCandidate(ref = selectedGym, totalCount = 0, weekCount = 0, distMeters = dist)) + sorted
+        }
+        return sorted
+    }
+}
 
 /**
  * 记录面板「本次训练地点」卡（放在备注卡上方，对齐效果图 ② 与 iOS GymLocationCard）
@@ -169,7 +239,7 @@ fun GymLocationCard(
             ) {
                 GymAvatar(
                     url = matchedInfo?.cover,
-                    seed = gym.name,
+                    seed = GymAvatarPalettes.seedFor(matchedInfo?.id?.ifBlank { null } ?: gym.id, gym.name),
                     size = 44.dp,
                     ring = true,
                     ringBackground = cs.surfaceContainer
@@ -220,6 +290,10 @@ fun GymPickerBottomSheet(
     onSetPublic: (Boolean) -> Unit,
     onAgreeGuidelines: () -> Unit,
     onRequestLocationPermission: () -> Unit,
+    onRequestFineLocationPermission: ((Boolean) -> Unit) -> Unit = {},
+    onFetchFreshPreciseLocation: suspend () -> PreciseLocationResult = { PreciseLocationResult.NeedsFinePermission },
+    onOpenAppSettings: () -> Unit = {},
+    onShowToast: (String) -> Unit = {},
     onReverseGeocodeCity: suspend (Double, Double) -> String,
     onDismiss: () -> Unit
 ) {
@@ -240,6 +314,10 @@ fun GymPickerBottomSheet(
             onSetPublic = onSetPublic,
             onAgreeGuidelines = onAgreeGuidelines,
             onRequestLocationPermission = onRequestLocationPermission,
+            onRequestFineLocationPermission = onRequestFineLocationPermission,
+            onFetchFreshPreciseLocation = onFetchFreshPreciseLocation,
+            onOpenAppSettings = onOpenAppSettings,
+            onShowToast = onShowToast,
             onReverseGeocodeCity = onReverseGeocodeCity,
             onDismiss = onDismiss
         )
@@ -254,59 +332,33 @@ fun GymPickerSheetContent(
     onSetPublic: (Boolean) -> Unit,
     onAgreeGuidelines: () -> Unit,
     onRequestLocationPermission: () -> Unit,
+    onRequestFineLocationPermission: ((Boolean) -> Unit) -> Unit = {},
+    onFetchFreshPreciseLocation: suspend () -> PreciseLocationResult = { PreciseLocationResult.NeedsFinePermission },
+    onOpenAppSettings: () -> Unit = {},
+    onShowToast: (String) -> Unit = {},
     onReverseGeocodeCity: suspend (Double, Double) -> String,
     onDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val isZh = LocalIsChinese.current
     val view = LocalView.current
+    val scope = rememberCoroutineScope()
 
     var query by remember { mutableStateOf("") }
     var pendingSelect by remember { mutableStateOf(selectedGym) }
     var showGuidelines by remember { mutableStateOf(false) }
     var afterAgreeAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var showCreateDialog by remember { mutableStateOf(false) }
+    var pendingCreateLocation by remember { mutableStateOf<LatLon?>(null) }
+    var locatingPrecise by remember { mutableStateOf(false) }
+    var showNeedFineLocationDialog by remember { mutableStateOf(false) }
 
-    val candidates = remember(gymState.world, gymState.location, query, selectedGym, isZh) {
-        val q = query.trim().lowercase()
-        val loc = gymState.location
-        val gyms = gymState.world?.gyms.orEmpty()
-
-        val mapped = gyms.map { g ->
-            val dist = loc?.let { ChinaCoord.distanceMeters(it.lat, it.lon, g.lat, g.lon) }
-            GymCandidate(
-                ref = g.ref,
-                totalCount = g.total,
-                weekCount = g.week,
-                cover = g.cover,
-                distMeters = dist
-            )
-        }.filter { c ->
-            if (q.isEmpty()) true
-            else {
-                val cityEn = DataVocab.city(c.ref.city, false).lowercase()
-                c.ref.name.lowercase().contains(q) ||
-                    c.ref.city.lowercase().contains(q) ||
-                    cityEn.contains(q)
-            }
-        }
-
-        val sorted = if (loc != null) {
-            mapped.sortedWith(compareBy<GymCandidate> { it.distMeters ?: Double.MAX_VALUE }.thenByDescending { it.weekCount })
-        } else {
-            mapped.sortedWith(compareByDescending<GymCandidate> { it.weekCount }.thenByDescending { it.totalCount })
-        }
-
-        // 若当前已选的是一家刚在本地新建的健身房（尚无 server id），置顶显示
-        if (selectedGym != null && selectedGym.id.isBlank() &&
-            sorted.none { it.ref.name == selectedGym.name && it.ref.city == selectedGym.city } &&
-            (q.isEmpty() || selectedGym.name.lowercase().contains(q) || selectedGym.city.lowercase().contains(q))
-        ) {
-            val dist = loc?.let { ChinaCoord.distanceMeters(it.lat, it.lon, selectedGym.lat, selectedGym.lon) }
-            listOf(GymCandidate(ref = selectedGym, totalCount = 0, weekCount = 0, distMeters = dist)) + sorted
-        } else {
-            sorted
-        }
+    val candidates = remember(gymState.world, gymState.location, query, selectedGym) {
+        GymPickerLogic.filterAndSort(
+            gyms = gymState.world?.gyms.orEmpty(),
+            location = gymState.location,
+            query = query,
+            selectedGym = selectedGym
+        )
     }
 
     fun confirmPick(ref: GymRef) {
@@ -448,10 +500,10 @@ fun GymPickerSheetContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (gymState.location != null) {
-                    if (isZh) "附近" else "Nearby"
-                } else {
-                    if (isZh) "已有健身房" else "Gyms"
+                text = when {
+                    query.isNotBlank() -> if (isZh) "搜索结果" else "Search Results"
+                    gymState.location != null -> if (isZh) "附近" else "Nearby"
+                    else -> if (isZh) "已有健身房" else "Gyms"
                 },
                 color = cs.onSurfaceVariant,
                 fontSize = 13.sp,
@@ -521,7 +573,7 @@ fun GymPickerSheetContent(
                             ) {
                                 GymAvatar(
                                     url = item.cover,
-                                    seed = item.ref.name,
+                                    seed = GymAvatarPalettes.seedFor(item.ref.id, item.ref.name),
                                     size = 44.dp
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
@@ -556,31 +608,86 @@ fun GymPickerSheetContent(
             }
         }
 
-        // 底部 Outlined 按钮：有定位 -> 用当前位置新建；无定位权限 -> 去申请权限
-        val canCreateHere = gymState.locPermissionGranted && gymState.location != null
+        // 底部 Outlined 按钮：只在点「在当前位置新建」时才申请精确定位并重新取 <= 100m 坐标
+        fun beginPreciseCreate() {
+            if (locatingPrecise) return
+            scope.launch {
+                locatingPrecise = true
+                when (val res = onFetchFreshPreciseLocation()) {
+                    is PreciseLocationResult.Success -> {
+                        pendingCreateLocation = res.location
+                    }
+                    PreciseLocationResult.NeedsFinePermission -> {
+                        showNeedFineLocationDialog = true
+                    }
+                    PreciseLocationResult.InaccurateOrTimeout -> {
+                        onShowToast(
+                            if (isZh) "定位不够准，到室外或窗边再试"
+                            else "Location isn't accurate enough. Try outdoors or near a window."
+                        )
+                    }
+                }
+                locatingPrecise = false
+            }
+        }
+
         PixelOutlinedButton(
-            text = if (canCreateHere) {
-                if (isZh) "找不到？用当前位置新建" else "Can't find it? Add at current location"
+            text = if (locatingPrecise) {
+                if (isZh) "正在获取精确位置..." else "Getting precise location..."
             } else {
-                if (isZh) "允许定位以新建附近健身房" else "Allow Location to Add Nearby Gym"
+                if (isZh) "找不到？在当前位置新建" else "Can't find it? Add at current location"
             },
-            icon = if (canCreateHere) Icons.Rounded.Add else Icons.Rounded.MyLocation,
+            icon = if (locatingPrecise) Icons.Rounded.MyLocation else Icons.Rounded.Add,
             onClick = {
+                if (locatingPrecise) return@PixelOutlinedButton
                 Haptics.tap(view)
-                if (canCreateHere) {
-                    showCreateDialog = true
+                if (gymState.fineLocPermissionGranted) {
+                    beginPreciseCreate()
                 } else {
-                    onRequestLocationPermission()
+                    onRequestFineLocationPermission { grantedFine ->
+                        if (grantedFine) {
+                            beginPreciseCreate()
+                        } else {
+                            showNeedFineLocationDialog = true
+                        }
+                    }
                 }
             },
             modifier = Modifier.fillMaxWidth()
         )
 
         Text(
-            text = if (isZh) "位置只用来排附近的健身房，不会上传" else "Location is only used locally to sort nearby gyms and is never uploaded",
+            text = if (isZh) "位置用来找附近的健身房；新建时会把健身房的位置传到地球"
+            else "Location is used to find nearby gyms; creating a gym sends its location to Gym Globe",
             color = cs.onSurfaceVariant,
             fontSize = 12.sp,
             modifier = Modifier.align(Alignment.CenterHorizontally)
+        )
+    }
+
+    if (showNeedFineLocationDialog) {
+        AlertDialog(
+            onDismissRequest = { showNeedFineLocationDialog = false },
+            title = { Text(if (isZh) "新建需要精确位置" else "Precise Location Required") },
+            text = {
+                Text(
+                    if (isZh) "新建健身房需要精确位置权限，才能把坐标准确标到打卡地球上。仍可直接选择列表中已有的健身房。"
+                    else "Precise location is needed to place a new gym accurately on Gym Globe. You can still pick existing gyms from the list."
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showNeedFineLocationDialog = false
+                    onOpenAppSettings()
+                }) {
+                    Text(if (isZh) "去设置" else "Settings")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNeedFineLocationDialog = false }) {
+                    Text(if (isZh) "取消" else "Cancel")
+                }
+            }
         )
     }
 
@@ -599,21 +706,21 @@ fun GymPickerSheetContent(
         )
     }
 
-    if (showCreateDialog && gymState.location != null) {
+    pendingCreateLocation?.let { loc ->
         CreateGymAtLocationDialog(
-            lat = gymState.location.lat,
-            lon = gymState.location.lon,
+            lat = loc.lat,
+            lon = loc.lon,
             initialName = query.trim(),
             onReverseGeocodeCity = onReverseGeocodeCity,
-            onDismiss = { showCreateDialog = false },
+            onDismiss = { pendingCreateLocation = null },
             onCreate = { name, city ->
-                showCreateDialog = false
+                pendingCreateLocation = null
                 val ref = GymRef(
                     id = "",
                     name = name,
                     city = city,
-                    lat = gymState.location.lat,
-                    lon = gymState.location.lon
+                    lat = loc.lat,
+                    lon = loc.lon
                 )
                 confirmPick(ref)
             }

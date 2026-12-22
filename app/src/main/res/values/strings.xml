@@ -188,7 +188,7 @@
     <string name="globe_only_me">Only Me</string>
     <string name="globe_public_switch">Public on Gym Globe</string>
     <string name="globe_create_at_location">Can\'t find it? Add at current location</string>
-    <string name="globe_location_privacy">Location is only used locally to sort nearby gyms and is never uploaded</string>
+    <string name="globe_location_privacy">Location is used to find nearby gyms; creating a gym sends its location to Gym Globe</string>
     <string name="globe_my_avatar">My Avatar</string>
     <string name="globe_workout_sharing">Workout Sharing</string>
     <string name="globe_privacy_safety">Privacy &amp; Safety</string>

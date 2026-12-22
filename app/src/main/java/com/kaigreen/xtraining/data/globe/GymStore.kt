@@ -16,7 +16,9 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import androidx.exifinterface.media.ExifInterface
 import com.kaigreen.xtraining.model.*
+import java.io.File
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,12 +32,30 @@ import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.math.max
 
+/** 新建 / 纠正健身房时的精确定位校验策略 */
+object PreciseLocationPolicy {
+    const val MAX_ACCURACY_METERS: Float = 100f
+    const val TIMEOUT_MS: Long = 15_000L
+
+    fun isAcceptableAccuracy(accuracyMeters: Float, hasAccuracy: Boolean = true): Boolean =
+        hasAccuracy && accuracyMeters > 0f && accuracyMeters <= MAX_ACCURACY_METERS
+
+    fun canCreateOrFix(hasFinePermission: Boolean): Boolean = hasFinePermission
+}
+
+sealed interface PreciseLocationResult {
+    data class Success(val location: LatLon, val accuracyMeters: Float) : PreciseLocationResult
+    data object NeedsFinePermission : PreciseLocationResult
+    data object InaccurateOrTimeout : PreciseLocationResult
+}
+
 data class GymState(
     val world: GymWorld? = null,
     val loading: Boolean = false,
     val failed: Boolean = false,
     val location: LatLon? = null,
     val locPermissionGranted: Boolean = false,
+    val fineLocPermissionGranted: Boolean = false,
     val locDenied: Boolean = false,
     val isPublic: Boolean = true,
     val shareLevel: Int = 1, // 1=部位, 2=动作, 3=动作与重量
@@ -139,6 +159,7 @@ class GymStore(
         return GymState(
             world = cachedWorld,
             locPermissionGranted = hasCoarseLocationPermission(),
+            fineLocPermissionGranted = hasFineLocationPermission(),
             isPublic = prefs.getBoolean(KEY_IS_PUBLIC, true),
             shareLevel = prefs.getInt(KEY_SHARE_LEVEL, 1).coerceIn(1, 3),
             ugcAgreed = prefs.getBoolean(KEY_UGC_AGREED, false),
@@ -154,6 +175,10 @@ class GymStore(
 
     fun hasCoarseLocationPermission(): Boolean =
         ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED || hasFineLocationPermission()
+
+    fun hasFineLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
 
     private fun updatePid(newPid: String) {
@@ -235,15 +260,36 @@ class GymStore(
     // ---- 定位（仅系统 LocationManager + ACCESS_COARSE_LOCATION，无 GMS，仅本地 GCJ-02 换算） ----
 
     fun onLocationPermissionResult(granted: Boolean) {
-        _state.update { it.copy(locPermissionGranted = granted, locDenied = !granted) }
-        if (granted) {
+        val fine = hasFineLocationPermission()
+        val coarse = granted || hasCoarseLocationPermission()
+        _state.update {
+            it.copy(
+                locPermissionGranted = coarse,
+                fineLocPermissionGranted = fine,
+                locDenied = !coarse
+            )
+        }
+        if (coarse) {
             locateOnce()
         }
     }
 
+    fun refreshLocationPermissionFlags() {
+        val fine = hasFineLocationPermission()
+        val coarse = hasCoarseLocationPermission()
+        _state.update {
+            it.copy(
+                locPermissionGranted = coarse,
+                fineLocPermissionGranted = fine,
+                locDenied = if (coarse) false else it.locDenied
+            )
+        }
+    }
+
     fun locateOnce() {
+        val fine = hasFineLocationPermission()
         val granted = hasCoarseLocationPermission()
-        _state.update { it.copy(locPermissionGranted = granted) }
+        _state.update { it.copy(locPermissionGranted = granted, fineLocPermissionGranted = fine) }
         if (!granted) return
         scope.launch {
             val raw = fetchCoarseLocation()
@@ -252,6 +298,75 @@ class GymStore(
                 _state.update { it.copy(location = mapped, locDenied = false) }
             }
         }
+    }
+
+    /**
+     * 专用于新建 / 纠正健身房：必须拥有 ACCESS_FINE_LOCATION，重新采样（不用缓存），
+     * 最多等待 15 秒，只接受精度 <= 100 米的定位结果；返回已转为火星坐标（GCJ-02）的坐标（仅转一次）。
+     */
+    @Suppress("MissingPermission")
+    suspend fun fetchFreshPreciseLocation(timeoutMs: Long = PreciseLocationPolicy.TIMEOUT_MS): PreciseLocationResult {
+        refreshLocationPermissionFlags()
+        if (!PreciseLocationPolicy.canCreateOrFix(hasFineLocationPermission())) {
+            return PreciseLocationResult.NeedsFinePermission
+        }
+        val raw = withContext(Dispatchers.Main) {
+            val lm = appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+                ?: return@withContext null
+            val providers = buildList {
+                if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) add(LocationManager.GPS_PROVIDER)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && lm.allProviders.contains(LocationManager.FUSED_PROVIDER)) {
+                    add(LocationManager.FUSED_PROVIDER)
+                }
+                if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) add(LocationManager.NETWORK_PROVIDER)
+            }
+            if (providers.isEmpty()) return@withContext null
+
+            withTimeoutOrNull(timeoutMs) {
+                suspendCancellableCoroutine<Location?> { cont ->
+                    val listeners = mutableListOf<LocationListener>()
+                    fun cleanup() {
+                        listeners.forEach { l -> runCatching { lm.removeUpdates(l) } }
+                        listeners.clear()
+                    }
+                    cont.invokeOnCancellation { cleanup() }
+
+                    var registeredAny = false
+                    for (provider in providers) {
+                        val listener = object : LocationListener {
+                            override fun onLocationChanged(location: Location) {
+                                if (PreciseLocationPolicy.isAcceptableAccuracy(location.accuracy, location.hasAccuracy())) {
+                                    cleanup()
+                                    if (cont.isActive) cont.resume(location)
+                                }
+                            }
+                            @Deprecated("Deprecated in API 29")
+                            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+                            override fun onProviderEnabled(provider: String) = Unit
+                            override fun onProviderDisabled(provider: String) = Unit
+                        }
+                        val ok = runCatching {
+                            lm.requestLocationUpdates(provider, 500L, 0f, listener, Looper.getMainLooper())
+                            true
+                        }.getOrDefault(false)
+                        if (ok) {
+                            listeners.add(listener)
+                            registeredAny = true
+                        }
+                    }
+                    if (!registeredAny && cont.isActive) {
+                        cont.resume(null)
+                    }
+                }
+            }
+        } ?: return PreciseLocationResult.InaccurateOrTimeout
+
+        if (!PreciseLocationPolicy.isAcceptableAccuracy(raw.accuracy, raw.hasAccuracy())) {
+            return PreciseLocationResult.InaccurateOrTimeout
+        }
+        val mapped = ChinaCoord.toMap(raw.latitude, raw.longitude)
+        _state.update { it.copy(location = mapped, locDenied = false, fineLocPermissionGranted = true, locPermissionGranted = true) }
+        return PreciseLocationResult.Success(mapped, raw.accuracy)
     }
 
     @Suppress("MissingPermission")
@@ -615,7 +730,32 @@ class GymStore(
         private const val KEY_BLOCKED_UIDS = "xt.blockedUIDs"
         private const val KEY_BLOCKED_NAMES = "xt.blockedNames"
 
-        /** 压缩健身房照片：长边 <= 1280px，JPEG 质量 80（对齐需求第 8 节） */
+        /** 按 EXIF 方向（1–8）转正 Bitmap */
+        fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+            val matrix = Matrix()
+            when (orientation) {
+                ExifInterface.ORIENTATION_NORMAL, ExifInterface.ORIENTATION_UNDEFINED -> return bitmap
+                ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+                ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+                ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+                ExifInterface.ORIENTATION_TRANSPOSE -> {
+                    matrix.postRotate(90f)
+                    matrix.postScale(-1f, 1f)
+                }
+                ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+                ExifInterface.ORIENTATION_TRANSVERSE -> {
+                    matrix.postRotate(270f)
+                    matrix.postScale(-1f, 1f)
+                }
+                ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+                else -> return bitmap
+            }
+            val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+            if (rotated !== bitmap) bitmap.recycle()
+            return rotated
+        }
+
+        /** 压缩健身房照片：长边 <= 1280px，JPEG 质量 80（重新编码，不保留任何 EXIF / GPS 位置信息） */
         fun compressBitmapToJpeg(bitmap: Bitmap, maxEdge: Int = 1280, quality: Int = 80): ByteArray {
             val w = bitmap.width
             val h = bitmap.height
@@ -630,18 +770,50 @@ class GymStore(
             return out.toByteArray()
         }
 
+        /** 读取本地照片文件（含 EXIF 方向转正，输出不含 GPS 等 EXIF 位置信息的 JPEG） */
+        fun compressFileToJpeg(file: File, maxEdge: Int = 1280, quality: Int = 80): ByteArray? =
+            runCatching {
+                val orientation = runCatching {
+                    ExifInterface(file.absolutePath).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL
+                    )
+                }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, bounds)
+                val rawLongest = max(bounds.outWidth, bounds.outHeight)
+                var sample = 1
+                while (rawLongest > 0 && rawLongest / sample > maxEdge * 2) sample *= 2
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val decoded = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return@runCatching null
+                val upright = applyExifOrientation(decoded, orientation)
+                val bytes = compressBitmapToJpeg(upright, maxEdge, quality)
+                upright.recycle()
+                bytes
+            }.getOrNull()
+
+        /** 读取 Uri 照片（含 EXIF 方向转正，输出不含 GPS 等 EXIF 位置信息的 JPEG） */
         fun compressUriToJpeg(context: Context, uri: Uri, maxEdge: Int = 1280, quality: Int = 80): ByteArray? =
             runCatching {
+                val orientation = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        ExifInterface(stream).getAttributeInt(
+                            ExifInterface.TAG_ORIENTATION,
+                            ExifInterface.ORIENTATION_NORMAL
+                        )
+                    }
+                }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
                 val rawLongest = max(bounds.outWidth, bounds.outHeight)
                 var sample = 1
-                while (rawLongest / sample > maxEdge * 2) sample *= 2
+                while (rawLongest > 0 && rawLongest / sample > maxEdge * 2) sample *= 2
                 val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+                val decoded = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
                     ?: return@runCatching null
-                val bytes = compressBitmapToJpeg(bmp, maxEdge, quality)
-                bmp.recycle()
+                val upright = applyExifOrientation(decoded, orientation)
+                val bytes = compressBitmapToJpeg(upright, maxEdge, quality)
+                upright.recycle()
                 bytes
             }.getOrNull()
     }

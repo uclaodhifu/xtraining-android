@@ -188,7 +188,7 @@
     <string name="globe_only_me">仅自己</string>
     <string name="globe_public_switch">公开到打卡地球</string>
     <string name="globe_create_at_location">找不到？用当前位置新建</string>
-    <string name="globe_location_privacy">位置只用来排附近的健身房，不会上传</string>
+    <string name="globe_location_privacy">位置用来找附近的健身房；新建时会把健身房的位置传到地球</string>
     <string name="globe_my_avatar">我的打卡小人</string>
     <string name="globe_workout_sharing">训练公开档位</string>
     <string name="globe_privacy_safety">隐私与安全</string>

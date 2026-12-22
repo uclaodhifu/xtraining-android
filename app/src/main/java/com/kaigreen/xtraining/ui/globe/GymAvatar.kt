@@ -42,6 +42,9 @@ object GymAvatarPalettes {
         listOf(Color(0xFF12B886), Color(0xFF1098AD))
     )
 
+    fun seedFor(id: String?, name: String): String =
+        id?.trim()?.takeIf { it.isNotEmpty() } ?: name
+
     fun palette(seed: String): List<Color> {
         var h = 7
         for (ch in seed) {

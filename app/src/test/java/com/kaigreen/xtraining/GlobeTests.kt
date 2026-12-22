@@ -3,6 +3,9 @@ package com.kaigreen.xtraining
 import com.kaigreen.xtraining.data.BackupCodec
 import com.kaigreen.xtraining.data.globe.*
 import com.kaigreen.xtraining.model.*
+import com.kaigreen.xtraining.ui.globe.GlobeLabelAvoidance
+import com.kaigreen.xtraining.ui.globe.GymAvatarPalettes
+import com.kaigreen.xtraining.ui.globe.GymPickerLogic
 import kotlinx.serialization.json.Json
 import org.junit.Assert.*
 import org.junit.Test
@@ -323,5 +326,58 @@ class GlobeTests {
         val imported = BackupCodec.importBackup(exported.toByteArray(Charsets.UTF_8), emptyList(), emptyList())
         assertEquals(1, imported.mergedWorkouts.size)
         assertEquals(gym, imported.mergedWorkouts[0].gym)
+    }
+
+    // 10. PR 1 精确定位精度与权限门禁：100m 可提交，101m 不可；仅粗略定位不能新建
+    @Test
+    fun preciseLocationPolicyChecksAccuracyAndFinePermission() {
+        assertTrue(PreciseLocationPolicy.isAcceptableAccuracy(100f))
+        assertTrue(PreciseLocationPolicy.isAcceptableAccuracy(15.5f))
+        assertFalse(PreciseLocationPolicy.isAcceptableAccuracy(100.1f))
+        assertFalse(PreciseLocationPolicy.isAcceptableAccuracy(101f))
+        assertFalse(PreciseLocationPolicy.isAcceptableAccuracy(0f))
+        assertFalse(PreciseLocationPolicy.isAcceptableAccuracy(20f, hasAccuracy = false))
+
+        assertTrue(PreciseLocationPolicy.canCreateOrFix(hasFinePermission = true))
+        assertFalse(PreciseLocationPolicy.canCreateOrFix(hasFinePermission = false))
+    }
+
+    // 11. PR 1 附近 5 公里过滤 + 已选中始终保留 + 搜索不过滤 + 无定位按人气排 + 头像统一用 id 取色
+    @Test
+    fun gymPickerNearby5kmFilterSearchUnfilteredAndAvatarSeedConsistency() {
+        val userLoc = LatLon(39.920, 116.453) // 北京朝阳
+        val nearGym = GymInfo(id = "g-near", name = "朝阳铁馆", city = "北京", lat = 39.930, lon = 116.460, week = 5, total = 20)
+        val farGymSelected = GymInfo(id = "g-far-sel", name = "上海老馆", city = "上海", lat = 31.230, lon = 121.452, week = 20, total = 100)
+        val farGymOther = GymInfo(id = "g-far-other", name = "深圳力量", city = "深圳", lat = 22.533, lon = 113.930, week = 30, total = 200)
+        val gyms = listOf(nearGym, farGymSelected, farGymOther)
+
+        // 空搜索 + 有定位：仅 5km 内 + 已选中的那家
+        val nearby = GymPickerLogic.filterAndSort(gyms, userLoc, query = "", selectedGym = farGymSelected.ref)
+        assertEquals(listOf("g-near", "g-far-sel"), nearby.map { it.ref.id })
+
+        // 空搜索 + 有定位 + 未选中远处：只剩 5km 内的
+        val nearbyOnly = GymPickerLogic.filterAndSort(gyms, userLoc, query = "", selectedGym = null)
+        assertEquals(listOf("g-near"), nearbyOnly.map { it.ref.id })
+
+        // 输入搜索词：不过滤距离，能搜到上千公里外的深圳
+        val searched = GymPickerLogic.filterAndSort(gyms, userLoc, query = "深圳", selectedGym = null)
+        assertEquals(listOf("g-far-other"), searched.map { it.ref.id })
+
+        // 无定位：全部显示，按本周人气降序
+        val noLoc = GymPickerLogic.filterAndSort(gyms, location = null, query = "", selectedGym = null)
+        assertEquals(listOf("g-far-other", "g-far-sel", "g-near"), noLoc.map { it.ref.id })
+
+        // 同一家健身房头像取色统一用 id，id 为空时回退 name
+        assertEquals("g-near", GymAvatarPalettes.seedFor("g-near", "朝阳铁馆"))
+        assertEquals("朝阳铁馆", GymAvatarPalettes.seedFor("", "朝阳铁馆"))
+        assertEquals(
+            GymAvatarPalettes.palette(GymAvatarPalettes.seedFor("g-near", "朝阳铁馆")),
+            GymAvatarPalettes.palette(GymAvatarPalettes.seedFor("g-near", "改名后的铁馆"))
+        )
+
+        // 地球标签避让矩形完整覆盖 136x144dp 小人框（顶部到 anchorY - 126dp）
+        val rect = GlobeLabelAvoidance.pinAvoidRect(anchorX = 500f, anchorY = 600f, tall = true, densityPxPerDp = 3f)
+        assertTrue(rect.top <= 600f - 120f * 3f)
+        assertTrue(rect.right - rect.left >= 136f * 3f)
     }
 }
