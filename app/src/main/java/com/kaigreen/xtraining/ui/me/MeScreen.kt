@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import com.kaigreen.xtraining.data.AppSkin
 import com.kaigreen.xtraining.data.AppearanceMode
 import com.kaigreen.xtraining.data.HealthConnectionState
+import com.kaigreen.xtraining.data.RestVoiceMode
 import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.ui.ClearDataUndoSnapshot
 import com.kaigreen.xtraining.ui.UiState
@@ -63,6 +64,8 @@ fun MeScreen(
     onOpenCycleEditor: () -> Unit,
     onSetAutoRest: (Boolean) -> Unit,
     onSetRestPreset: (Int) -> Unit,
+    onSetRestVibrate: (Boolean) -> Unit = {},
+    onSetRestVoiceMode: (RestVoiceMode) -> Unit = {},
     onSetReminder: (Boolean, Int, Int) -> Unit,
     onTapHealthData: () -> Unit,
     onSaveManualRhr: (Int) -> Unit,
@@ -433,6 +436,68 @@ fun MeScreen(
                     )
                 }
             }
+
+            GlassDivider(modifier = Modifier.padding(vertical = 10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isZh) "休息结束震动" else "Rest-End Vibration",
+                        color = cs.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = if (isZh) "最后 3 秒每秒轻震，到点连震三下" else "Light taps in last 3s, triple buzz at 0",
+                        color = cs.onSurfaceVariant,
+                        fontSize = 12.sp
+                    )
+                }
+                Switch(
+                    checked = state.settings.restVibrate,
+                    onCheckedChange = {
+                        Haptics.tap(view)
+                        onSetRestVibrate(it)
+                    }
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = if (isZh) "语音播报" else "Voice Announcement",
+                color = cs.onSurface,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = if (isZh) "最后 3 秒提示音，到点读出下一组动作和重量" else "Beep for last 3s, announce next set when done",
+                color = cs.onSurfaceVariant,
+                fontSize = 12.sp
+            )
+            Spacer(Modifier.height(6.dp))
+            PixelSegmentedRow(
+                options = listOf(
+                    if (isZh) "关" else "Off",
+                    if (isZh) "仅耳机" else "Headphones",
+                    if (isZh) "总是" else "Always"
+                ),
+                selectedIndex = when (state.settings.restVoiceMode) {
+                    RestVoiceMode.OFF -> 0
+                    RestVoiceMode.HEADPHONES -> 1
+                    RestVoiceMode.ALWAYS -> 2
+                },
+                onSelect = { idx ->
+                    val mode = when (idx) {
+                        0 -> RestVoiceMode.OFF
+                        1 -> RestVoiceMode.HEADPHONES
+                        else -> RestVoiceMode.ALWAYS
+                    }
+                    onSetRestVoiceMode(mode)
+                }
+            )
 
             GlassDivider(modifier = Modifier.padding(vertical = 10.dp))
             Row(

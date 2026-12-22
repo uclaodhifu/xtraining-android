@@ -10,6 +10,8 @@ import com.kaigreen.xtraining.service.CycleReminderWorker
 import com.kaigreen.xtraining.service.RestTimerService
 import com.kaigreen.xtraining.service.RestTimerState
 import com.kaigreen.xtraining.service.StepSampleWorker
+import com.kaigreen.xtraining.ui.log.EntryFlowLogic
+import com.kaigreen.xtraining.ui.theme.UndoItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -50,6 +52,9 @@ data class UiState(
     val hasDraft: Boolean = false,
     val activeDraft: Workout? = null,
     val editingExistingOriginal: Workout? = null,
+    val activeSetId: String? = null,
+    val logUndoItem: UndoItem? = null,
+    val scrollToExerciseId: String? = null,
     val draftRestoredBanner: Boolean = false,
     val showLogSheet: Boolean = false,
     val autoRestBanner: String? = null,
@@ -165,7 +170,7 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
     private val db = AppDatabase.get(application)
     private val dao = db.dao()
     private val settingsStore = SettingsStore(application)
-    private val draftStore = EntryDraftStore.create(application)
+    private val activeWorkoutRepo = ActiveWorkoutRepository.get(application)
     val healthRepo = HealthConnectRepo(application)
     val gymStore = GymStore(
         context = application,
@@ -188,16 +193,20 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _hcRaw = MutableStateFlow(HealthSnapshot())
     private val _pickedParts = MutableStateFlow<List<String>?>(null)
-    private val _hasDraft = MutableStateFlow(draftStore.hasDraft())
-    private val _activeDraft = MutableStateFlow<Workout?>(null)
     private val _editingOriginal = MutableStateFlow<Workout?>(null)
     private val _draftRestoredBanner = MutableStateFlow(false)
     private val _showLogSheet = MutableStateFlow(false)
     private val _autoRestBanner = MutableStateFlow<String?>(null)
     private val _toastMessage = MutableStateFlow<String?>(null)
+    private val _lastDoneExerciseId = MutableStateFlow<String?>(null)
+    private val _lastRestTrigger = MutableStateFlow<EntryFlowLogic.RestTrigger?>(null)
+    private val _autoRestFired = MutableStateFlow<Set<String>>(emptySet())
+    private val _logUndoItem = MutableStateFlow<UndoItem?>(null)
+    private val _scrollToExerciseId = MutableStateFlow<String?>(null)
 
-    private val autoRestFired = mutableSetOf<String>()
     private var draftSaveJob: Job? = null
+    private var restSyncJob: Job? = null
+    private var scrollToExJob: Job? = null
 
     private val dbCombined = combine(
         dao.observeWorkouts().mapWorkouts(),
@@ -235,16 +244,41 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         RemoteBundle(bFoods, events, live, science, rankPair.first, rankPair.second)
     }
 
+    private val flowTracking = combine(
+        _lastDoneExerciseId,
+        _lastRestTrigger,
+        _autoRestFired,
+        _logUndoItem,
+        _scrollToExerciseId
+    ) { lastEx, trig, fired, undo, scrollEx ->
+        FlowTrackBundle(lastEx, trig, fired, undo, scrollEx)
+    }
+
     private val logSheetOverlay = combine(
         _pickedParts,
-        _hasDraft,
-        _activeDraft,
+        activeWorkoutRepo.hasDraft,
+        activeWorkoutRepo.activeDraft,
         _editingOriginal,
-        combine(_draftRestoredBanner, _showLogSheet, _autoRestBanner, _toastMessage, RestTimerService.state) { restB, show, autoR, toast, timer ->
-            SubOverlay(restB, show, autoR, toast, timer)
-        }
-    ) { picked, hasD, draft, orig, sub ->
-        OverlayBundle(picked, hasD, draft, orig, sub.restored, sub.showSheet, sub.autoBanner, sub.toast, sub.timer)
+        combine(
+            combine(_draftRestoredBanner, _showLogSheet, _autoRestBanner, _toastMessage, RestTimerService.state) { restB, show, autoR, toast, timer ->
+                SubOverlay(restB, show, autoR, toast, timer)
+            },
+            flowTracking
+        ) { sub, track -> sub to track }
+    ) { picked, hasD, draft, orig, subAndTrack ->
+        val (sub, track) = subAndTrack
+        OverlayBundle(
+            picked = picked,
+            hasDraft = hasD,
+            draft = draft,
+            editingOriginal = orig,
+            draftRestoredBanner = sub.restored,
+            showLogSheet = sub.showSheet,
+            banner = sub.autoBanner,
+            toast = sub.toast,
+            rest = sub.timer,
+            track = track
+        )
     }
 
     val uiState: StateFlow<UiState> = combine(
@@ -254,6 +288,15 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         combine(healthCombined, remoteCombined, gymStore.state) { h, r, g -> Triple(h, r, g) },
         logSheetOverlay
     ) { dbB, logs, settings, hrg, ov ->
+        val activeSetId = ov.draft?.let { d ->
+            EntryFlowLogic.currentActiveSetId(
+                exercises = d.exercises,
+                lastDoneExerciseId = ov.track.lastDoneExerciseId,
+                trigger = ov.track.lastRestTrigger,
+                autoRestFired = ov.track.autoRestFired,
+                customPartMap = settings.customPartMap
+            )
+        }
         UiState(
             workouts = dbB.workouts,
             weights = dbB.weights,
@@ -274,6 +317,9 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
             hasDraft = ov.hasDraft,
             activeDraft = ov.draft,
             editingExistingOriginal = ov.editingOriginal,
+            activeSetId = activeSetId,
+            logUndoItem = ov.track.logUndoItem,
+            scrollToExerciseId = ov.track.scrollToExerciseId,
             draftRestoredBanner = ov.draftRestoredBanner,
             showLogSheet = ov.showLogSheet,
             autoRestBanner = ov.banner,
@@ -316,6 +362,14 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         val timer: RestTimerState
     )
 
+    private data class FlowTrackBundle(
+        val lastDoneExerciseId: String?,
+        val lastRestTrigger: EntryFlowLogic.RestTrigger?,
+        val autoRestFired: Set<String>,
+        val logUndoItem: UndoItem?,
+        val scrollToExerciseId: String?
+    )
+
     private data class OverlayBundle(
         val picked: List<String>?,
         val hasDraft: Boolean,
@@ -325,7 +379,8 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         val showLogSheet: Boolean,
         val banner: String?,
         val toast: String?,
-        val rest: RestTimerState
+        val rest: RestTimerState,
+        val track: FlowTrackBundle
     )
 
     private fun loadInitialDouyinRank(): DouyinRankPayload {
@@ -454,16 +509,33 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
 
     // ---- Bottom Sheet Workout Logging + Auto Draft (C1) + Edit Existing (C2) ----
 
+    fun refreshActiveDraftFromDisk() {
+        val loaded = activeWorkoutRepo.refreshFromDisk(Day.today)
+        if (loaded != null && _editingOriginal.value == null) {
+            seedAutoRestFired(loaded, uiState.value.settings.customPartMap)
+        }
+    }
+
+    fun consumeScrollToExercise() {
+        _scrollToExerciseId.value = null
+    }
+
+    fun dismissLogUndo() {
+        _logUndoItem.value = null
+    }
+
     fun openNewOrTodayWorkoutSheet(initialParts: List<String>? = null) {
         val st = uiState.value
-        // 1. 优先恢复今天未保存的草稿（C1）
-        val persistedDraft = draftStore.load(st.today)
+        // 1. 优先恢复今天未保存的草稿（C1，经全 App 共用的 ActiveWorkoutRepository）
+        val persistedDraft = activeWorkoutRepo.refreshFromDisk(st.today)
         if (persistedDraft != null) {
             seedAutoRestFired(persistedDraft, st.settings.customPartMap)
+            _lastDoneExerciseId.value = null
+            _lastRestTrigger.value = null
+            _logUndoItem.value = null
             _editingOriginal.value = null
-            _activeDraft.value = persistedDraft
+            activeWorkoutRepo.setActiveWorkout(persistedDraft, editingExisting = false, persistDraftNow = false)
             _draftRestoredBanner.value = true
-            _hasDraft.value = true
             _showLogSheet.value = true
             return
         }
@@ -489,9 +561,12 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
             gym = suggestedGym,
             createdAt = System.currentTimeMillis().toDouble()
         )
-        autoRestFired.clear()
+        _autoRestFired.value = emptySet()
+        _lastDoneExerciseId.value = null
+        _lastRestTrigger.value = null
+        _logUndoItem.value = null
         _editingOriginal.value = null
-        _activeDraft.value = fresh
+        activeWorkoutRepo.setActiveWorkout(fresh, editingExisting = false, persistDraftNow = false)
         _draftRestoredBanner.value = false
         _showLogSheet.value = true
     }
@@ -504,44 +579,254 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun openExistingWorkoutSheet(workout: Workout) {
         seedAutoRestFired(workout, uiState.value.settings.customPartMap)
+        _lastDoneExerciseId.value = null
+        _lastRestTrigger.value = null
+        _logUndoItem.value = null
         _editingOriginal.value = workout
-        _activeDraft.value = workout
+        activeWorkoutRepo.setActiveWorkout(workout, editingExisting = true, persistDraftNow = false)
         _draftRestoredBanner.value = false
         _showLogSheet.value = true
     }
 
     private fun seedAutoRestFired(w: Workout, customPartMap: Map<String, String>) {
-        autoRestFired.clear()
-        autoRestFired.addAll(AutoRest.initialFired(w, customPartMap))
+        _autoRestFired.value = AutoRest.initialFired(w, customPartMap)
     }
 
     fun updateDraft(transform: (Workout) -> Workout) {
-        val cur = _activeDraft.value ?: return
-        val next = transform(cur)
-        _activeDraft.value = next
+        val next = activeWorkoutRepo.updateActiveWorkout(persistDraftNow = false, transform = transform) ?: return
         // 新训练改动防抖 600ms 自动原子写盘（C1）
         if (_editingOriginal.value == null) {
-            scheduleDraftAutoSave(next)
+            scheduleDraftAutoSave()
         }
+        scheduleSyncRestNextUp(immediate = false)
     }
 
-    private fun scheduleDraftAutoSave(w: Workout) {
+    private fun scheduleDraftAutoSave() {
         draftSaveJob?.cancel()
         draftSaveJob = viewModelScope.launch {
             delay(600L)
-            draftStore.save(w)
-            _hasDraft.value = draftStore.hasDraft()
+            activeWorkoutRepo.persistCurrentDraftNow()
         }
+    }
+
+    /** 休息中或进行中增删改动作/组/重量时，合并 0.3s 同步下一组信息到休息条与通知，不动倒计时 endAtMs */
+    private fun scheduleSyncRestNextUp(immediate: Boolean) {
+        if (!RestTimerService.state.value.active || !RestTimerService.state.value.fromTrigger) return
+        restSyncJob?.cancel()
+        restSyncJob = viewModelScope.launch {
+            if (!immediate) delay(300L)
+            val st = uiState.value
+            val draft = activeWorkoutRepo.activeDraft.value ?: return@launch
+            val pendingId = EntryFlowLogic.pendingUncheckedSetId(
+                trigger = _lastRestTrigger.value,
+                exercises = draft.exercises,
+                autoRestFired = _autoRestFired.value
+            )
+            val info = computeNextRestInfo(draft, st, _lastDoneExerciseId.value, pendingId)
+            RestTimerService.updateNext(getApplication(), info, pendingId)
+        }
+    }
+
+    private fun computeNextRestInfo(
+        draft: Workout,
+        st: UiState,
+        justDoneExId: String?,
+        excludingSetId: String?
+    ): EntryFlowLogic.NextRestInfo {
+        return EntryFlowLogic.nextRestInfo(
+            exercises = draft.exercises,
+            justDoneExId = justDoneExId,
+            excludingSetId = excludingSetId,
+            customPartMap = st.settings.customPartMap,
+            historyPrevSets = { exName -> st.previousSets(exName, draft.date, draft.id) },
+            isLbFor = { exName -> st.isLbFor(exName) }
+        )
+    }
+
+    /**
+     * 每组打勾 / 取消勾选（PR 3.1 & 3.2）：
+     * - 打勾时空格子自动填入提示值（与休息条/通知共用 EntryFlowLogic.resolveTargetValues）
+     * - 非有氧组自动开始休息，并把高亮、休息条、通知三处统一指向同一个 nextRestInfo
+     * - 下一组在另一个动作且当前不在输入状态时，0.35s 后自动滚到目标动作
+     * - 取消勾选时回到这一组，并同步更新休息条与通知
+     */
+    fun toggleSetDone(exId: String, setId: String, isInputFocused: Boolean = false) {
+        val st = uiState.value
+        val curDraft = activeWorkoutRepo.activeDraft.value ?: return
+        val exIndex = curDraft.exercises.indexOfFirst { it.localId == exId }
+        if (exIndex < 0) return
+        val ex = curDraft.exercises[exIndex]
+        val setIndex = ex.sets.indexOfFirst { it.localId == setId }
+        if (setIndex < 0) return
+        val set = ex.sets[setIndex]
+        val willCheck = !set.isDone
+
+        val updatedDraft = activeWorkoutRepo.updateActiveWorkout(persistDraftNow = _editingOriginal.value == null) { w ->
+            val xi = w.exercises.indexOfFirst { it.localId == exId }
+            if (xi < 0) return@updateActiveWorkout w
+            val curEx = w.exercises[xi]
+            val si = curEx.sets.indexOfFirst { it.localId == setId }
+            if (si < 0) return@updateActiveWorkout w
+            val curSet = curEx.sets[si]
+            val nextSet = if (willCheck) {
+                val resolved = EntryFlowLogic.resolveTargetValues(
+                    exercise = curEx,
+                    setIndex = si,
+                    historyPrevSets = st.previousSets(curEx.name, w.date, w.id),
+                    inLb = st.isLbFor(curEx.name)
+                )
+                curSet.copy(
+                    w = if (curSet.w.trim().isNotEmpty()) curSet.w else resolved.weightKg,
+                    r = if (curSet.r.trim().isNotEmpty()) curSet.r else resolved.repsString,
+                    done = true
+                )
+            } else {
+                curSet.copy(done = false)
+            }
+            val nextSets = curEx.sets.toMutableList().also { it[si] = nextSet }
+            val nextExs = w.exercises.toMutableList().also { it[xi] = curEx.copy(sets = nextSets) }
+            w.copy(exercises = nextExs)
+        } ?: return
+
+        if (willCheck) {
+            _autoRestFired.value = _autoRestFired.value + setId
+            _lastDoneExerciseId.value = exId
+            _lastRestTrigger.value = EntryFlowLogic.RestTrigger(exId = exId, setId = setId, byCheck = true)
+            val isCardio = ex.isCardio(st.settings.customPartMap)
+            if (!isCardio) {
+                val nextInfo = computeNextRestInfo(updatedDraft, st, exId, excludingSetId = null)
+                RestTimerService.start(
+                    context = getApplication(),
+                    seconds = st.settings.restPresetSec,
+                    exerciseName = ex.name,
+                    fromTrigger = true,
+                    nextInfo = nextInfo,
+                    pendingUncheckedSetId = null
+                )
+                val targetExId = nextInfo.nextExerciseId
+                if (targetExId != null && targetExId != exId && !isInputFocused) {
+                    scrollToExJob?.cancel()
+                    scrollToExJob = viewModelScope.launch {
+                        delay(350L)
+                        _scrollToExerciseId.value = targetExId
+                    }
+                }
+            }
+        } else {
+            // 取消勾选：若刚才就是由这组触发的休息，将 byCheck 置 true 以便不再排除它，三处统一回到这组
+            if (_lastRestTrigger.value?.setId == setId) {
+                _lastRestTrigger.value = EntryFlowLogic.RestTrigger(exId = exId, setId = setId, byCheck = true)
+            }
+            scheduleSyncRestNextUp(immediate = true)
+        }
+    }
+
+    /** 左滑或菜单删除一组（带局部撤销：不覆盖撤销窗口内对其他组的修改） */
+    fun deleteSetWithUndo(exId: String, setId: String) {
+        val draft = activeWorkoutRepo.activeDraft.value ?: return
+        val isZh = Locale.getDefault().language.startsWith("zh")
+        val result = EntryFlowLogic.deleteSet(
+            exercises = draft.exercises,
+            autoRestFired = _autoRestFired.value,
+            exId = exId,
+            setId = setId,
+            isChinese = isZh
+        ) ?: return
+        val (nextExs, nextFired, undo) = result
+        _autoRestFired.value = nextFired
+        activeWorkoutRepo.updateActiveWorkout(persistDraftNow = _editingOriginal.value == null) { w ->
+            w.copy(exercises = nextExs)
+        }
+        scheduleSyncRestNextUp(immediate = false)
+        _logUndoItem.value = UndoItem(
+            message = undo.message,
+            restore = {
+                activeWorkoutRepo.updateActiveWorkout(persistDraftNow = _editingOriginal.value == null) { curW ->
+                    val (restoredExs, restoredFired) = EntryFlowLogic.restoreSet(
+                        token = undo.token,
+                        exercises = curW.exercises,
+                        autoRestFired = _autoRestFired.value
+                    )
+                    _autoRestFired.value = restoredFired
+                    curW.copy(exercises = restoredExs)
+                }
+                scheduleSyncRestNextUp(immediate = false)
+            }
+        )
+    }
+
+    /** 删除整个动作（带局部撤销） */
+    fun deleteExerciseWithUndo(exId: String) {
+        val draft = activeWorkoutRepo.activeDraft.value ?: return
+        val isZh = Locale.getDefault().language.startsWith("zh")
+        val result = EntryFlowLogic.deleteExercise(
+            exercises = draft.exercises,
+            autoRestFired = _autoRestFired.value,
+            exId = exId,
+            isChinese = isZh
+        ) ?: return
+        val (nextExs, nextFired, undo) = result
+        _autoRestFired.value = nextFired
+        activeWorkoutRepo.updateActiveWorkout(persistDraftNow = _editingOriginal.value == null) { w ->
+            w.copy(exercises = nextExs)
+        }
+        scheduleSyncRestNextUp(immediate = false)
+        _logUndoItem.value = UndoItem(
+            message = undo.message,
+            restore = {
+                activeWorkoutRepo.updateActiveWorkout(persistDraftNow = _editingOriginal.value == null) { curW ->
+                    val (restoredExs, restoredFired) = EntryFlowLogic.restoreExercise(
+                        token = undo.token,
+                        exercises = curW.exercises,
+                        autoRestFired = _autoRestFired.value
+                    )
+                    _autoRestFired.value = restoredFired
+                    curW.copy(exercises = restoredExs)
+                }
+                scheduleSyncRestNextUp(immediate = false)
+            }
+        )
+    }
+
+    /** 菜单「清空草稿」（带撤销，清空后撤掉休息通知） */
+    fun clearDraftWithUndo() {
+        if (_editingOriginal.value != null) return
+        val snapshot = activeWorkoutRepo.activeDraft.value ?: return
+        val firedSnapshot = _autoRestFired.value
+        val isZh = Locale.getDefault().language.startsWith("zh")
+        draftSaveJob?.cancel()
+        RestTimerService.endWorkoutSession(getApplication())
+        activeWorkoutRepo.clearDraft()
+        _draftRestoredBanner.value = false
+        _autoRestFired.value = emptySet()
+        _lastDoneExerciseId.value = null
+        _lastRestTrigger.value = null
+        val st = uiState.value
+        val emptyFresh = Workout(
+            id = UUID.randomUUID().toString(),
+            date = st.today,
+            parts = Parts.sortParts(resolvedChosenParts(st)),
+            exercises = emptyList(),
+            gym = snapshot.gym,
+            createdAt = System.currentTimeMillis().toDouble()
+        )
+        activeWorkoutRepo.setActiveWorkout(emptyFresh, editingExisting = false, persistDraftNow = false)
+        _logUndoItem.value = UndoItem(
+            message = if (isZh) "已清空草稿" else "Draft cleared",
+            restore = {
+                _autoRestFired.value = firedSnapshot
+                activeWorkoutRepo.setActiveWorkout(snapshot, editingExisting = false, persistDraftNow = true)
+            }
+        )
     }
 
     /** App 切后台（ON_STOP）时立即落盘：新训练写入草稿位，编辑旧训练直接存回原来那条记录且不写进新训练草稿位 */
     fun flushDraftImmediately() {
         draftSaveJob?.cancel()
-        val cur = _activeDraft.value ?: return
+        val cur = activeWorkoutRepo.activeDraft.value ?: return
         val orig = _editingOriginal.value
         if (orig == null) {
-            draftStore.save(cur)
-            _hasDraft.value = draftStore.hasDraft()
+            activeWorkoutRepo.persistCurrentDraftNow()
         } else if (cur != orig) {
             val map = uiState.value.settings.customPartMap
             val cleanedExs = cur.exercises
@@ -551,7 +836,7 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
                 runCatching {
                     runBlocking(Dispatchers.IO) { dao.deleteWorkout(cur.id) }
                 }
-                _activeDraft.value = null
+                activeWorkoutRepo.setActiveWorkout(null, editingExisting = false)
                 _editingOriginal.value = null
                 _showLogSheet.value = false
             } else {
@@ -565,66 +850,69 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
                 runCatching {
                     runBlocking(Dispatchers.IO) { dao.upsertWorkout(saved.toEntity()) }
                 }
-                _activeDraft.value = saved
+                activeWorkoutRepo.setActiveWorkout(saved, editingExisting = true)
                 _editingOriginal.value = saved
             }
         }
     }
 
     fun clearRestoredDraft() {
-        draftSaveJob?.cancel()
-        draftStore.clear()
-        _hasDraft.value = false
-        _draftRestoredBanner.value = false
-        val st = uiState.value
-        _activeDraft.value = Workout(
-            id = UUID.randomUUID().toString(),
-            date = st.today,
-            parts = Parts.sortParts(resolvedChosenParts(st)),
-            exercises = emptyList(),
-            createdAt = System.currentTimeMillis().toDouble()
-        )
+        clearDraftWithUndo()
     }
 
-    /** 点「取消」（新训练）保留草稿直接关面板；点「关闭」（编辑旧训练）若有改动自动保存 */
+    /** 点「收起 / 取消」（新训练）保留草稿与通知直接关面板；点「关闭」（编辑旧训练）若有改动自动保存 */
     fun dismissLogSheet() {
-        val cur = _activeDraft.value
+        val cur = activeWorkoutRepo.activeDraft.value
         val orig = _editingOriginal.value
         if (orig != null && cur != null) {
             if (cur != orig) {
-                commitWorkoutInternal(cur, clearDraft = false, showToastMsg = false)
+                commitWorkoutInternal(cur, clearDraft = false, showToastMsg = false, endRestSession = false)
             }
         } else if (cur != null) {
             flushDraftImmediately()
         }
+        _logUndoItem.value = null
         _showLogSheet.value = false
     }
 
     fun saveAndCloseLogSheet() {
-        val cur = _activeDraft.value ?: run {
+        val cur = activeWorkoutRepo.activeDraft.value ?: run {
             _showLogSheet.value = false
             return
         }
-        commitWorkoutInternal(cur, clearDraft = _editingOriginal.value == null, showToastMsg = true)
+        commitWorkoutInternal(
+            draft = cur,
+            clearDraft = _editingOriginal.value == null,
+            showToastMsg = true,
+            endRestSession = true
+        )
+        _logUndoItem.value = null
         _showLogSheet.value = false
     }
 
-    private fun commitWorkoutInternal(draft: Workout, clearDraft: Boolean, showToastMsg: Boolean) {
+    private fun commitWorkoutInternal(
+        draft: Workout,
+        clearDraft: Boolean,
+        showToastMsg: Boolean,
+        endRestSession: Boolean
+    ) {
         val map = uiState.value.settings.customPartMap
         val cleanedExs = draft.exercises
             .map { it.copy(name = it.name.trim()) }
             .filter { it.name.isNotEmpty() }
 
         viewModelScope.launch {
+            if (endRestSession) {
+                RestTimerService.endWorkoutSession(getApplication())
+            }
             if (clearDraft) {
                 draftSaveJob?.cancel()
-                draftStore.clear()
-                _hasDraft.value = false
+                activeWorkoutRepo.clearDraft()
                 _draftRestoredBanner.value = false
             }
             if (cleanedExs.isEmpty() && draft.note.trim().isEmpty()) {
                 dao.deleteWorkout(draft.id)
-                _activeDraft.value = null
+                activeWorkoutRepo.setActiveWorkout(null, editingExisting = false)
                 _editingOriginal.value = null
                 return@launch
             }
@@ -636,7 +924,7 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
                 editedAt = (System.currentTimeMillis() / 1000L).toDouble()
             )
             dao.upsertWorkout(saved.toEntity())
-            _activeDraft.value = saved
+            activeWorkoutRepo.setActiveWorkout(saved, editingExisting = false)
             _editingOriginal.value = null
             // 打卡地球：记住 lastGym；公开 + 同意社区规则 + 今日训练自动打卡并按公开档位上传今日内容
             saved.gym?.let { g ->
@@ -658,12 +946,12 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
     fun deleteWorkout(id: String) {
         viewModelScope.launch {
             dao.deleteWorkout(id)
-            if (_activeDraft.value?.id == id) {
+            if (activeWorkoutRepo.activeDraft.value?.id == id) {
+                RestTimerService.endWorkoutSession(getApplication())
                 if (_editingOriginal.value == null) {
-                    draftStore.clear()
-                    _hasDraft.value = false
+                    activeWorkoutRepo.clearDraft()
                 }
-                _activeDraft.value = null
+                activeWorkoutRepo.setActiveWorkout(null, editingExisting = false)
                 _editingOriginal.value = null
                 _showLogSheet.value = false
             }
@@ -675,25 +963,42 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
     fun triggerAutoRestIfEligible(exercise: Exercise, setIndex: Int, set: SetRow) {
         val st = uiState.value
         val isCardio = exercise.isCardio(st.settings.customPartMap)
-        if (!AutoRest.shouldStart(st.settings.autoRest, set, isCardio, autoRestFired)) return
+        if (!AutoRest.shouldStart(st.settings.autoRest, set, isCardio, _autoRestFired.value)) return
 
-        autoRestFired.add(set.localId)
-        startRest(st.settings.restPresetSec, exercise.name)
-        val isZh = Locale.getDefault().language.startsWith("zh")
-        _autoRestBanner.value = if (isZh) {
-            "第 ${setIndex + 1} 组完成 · 已自动开始休息"
+        _autoRestFired.value = _autoRestFired.value + set.localId
+        _lastDoneExerciseId.value = exercise.localId
+        _lastRestTrigger.value = EntryFlowLogic.RestTrigger(
+            exId = exercise.localId,
+            setId = set.localId,
+            byCheck = set.isDone
+        )
+        val draft = activeWorkoutRepo.activeDraft.value
+        val excludingId = if (set.isDone) null else set.localId
+        val nextInfo = if (draft != null) {
+            computeNextRestInfo(draft, st, exercise.localId, excludingSetId = excludingId)
         } else {
-            "Set ${setIndex + 1} done · Rest started"
+            EntryFlowLogic.NextRestInfo(displayExercise = exercise.name)
         }
-        viewModelScope.launch {
-            delay(1800L)
-            _autoRestBanner.value = null
-        }
+        RestTimerService.start(
+            context = getApplication(),
+            seconds = st.settings.restPresetSec,
+            exerciseName = exercise.name,
+            fromTrigger = true,
+            nextInfo = nextInfo,
+            pendingUncheckedSetId = excludingId
+        )
     }
 
     fun startRest(seconds: Int, exerciseName: String = "") {
         viewModelScope.launch { settingsStore.setRestPresetSec(seconds) }
-        RestTimerService.start(getApplication(), seconds, exerciseName)
+        RestTimerService.start(
+            context = getApplication(),
+            seconds = seconds,
+            exerciseName = exerciseName,
+            fromTrigger = false,
+            nextInfo = EntryFlowLogic.NextRestInfo(displayExercise = exerciseName),
+            pendingUncheckedSetId = null
+        )
     }
 
     fun selectRestPresetOnly(seconds: Int) {
@@ -827,6 +1132,9 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
     fun setSkin(skin: AppSkin) = viewModelScope.launch { settingsStore.setSkin(skin) }
     fun setCycle(cycle: Cycle) = viewModelScope.launch { settingsStore.setCycle(cycle) }
     fun setAutoRest(on: Boolean) = viewModelScope.launch { settingsStore.setAutoRest(on) }
+    fun setRestVibrate(on: Boolean) = viewModelScope.launch { settingsStore.setRestVibrate(on) }
+    fun setRestVoiceMode(mode: RestVoiceMode) = viewModelScope.launch { settingsStore.setRestVoiceMode(mode) }
+    fun setCustomPart(exName: String, part: String) = viewModelScope.launch { settingsStore.setCustomPart(exName, part) }
     fun setPlateConfig(exName: String, cfg: PlateCfg?) = viewModelScope.launch { settingsStore.setPlateConfig(exName, cfg) }
     fun setExerciseTarget(exName: String, targetKg: Double?) = viewModelScope.launch { settingsStore.setExerciseTarget(exName, targetKg) }
 
@@ -854,9 +1162,8 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             if (clearWorkouts) {
                 dao.clearWorkouts()
-                draftStore.clear()
-                _hasDraft.value = false
-                _activeDraft.value = null
+                RestTimerService.endWorkoutSession(getApplication())
+                activeWorkoutRepo.clearDraft()
             }
             if (clearWeights) {
                 dao.clearWeights()

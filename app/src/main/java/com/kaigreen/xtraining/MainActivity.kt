@@ -335,8 +335,19 @@ class MainActivity : ComponentActivity() {
                     onDismissLogSheet = viewModel::dismissLogSheet,
                     onSaveAndCloseLogSheet = viewModel::saveAndCloseLogSheet,
                     onDeleteWorkout = viewModel::deleteWorkout,
-                    onClearRestoredDraft = viewModel::clearRestoredDraft,
+                    onClearRestoredDraft = viewModel::clearDraftWithUndo,
                     onUpdateDraft = viewModel::updateDraft,
+                    onToggleSetDone = { exId, setId, focused ->
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        viewModel.toggleSetDone(exId, setId, focused)
+                    },
+                    onDeleteSetWithUndo = viewModel::deleteSetWithUndo,
+                    onDeleteExerciseWithUndo = viewModel::deleteExerciseWithUndo,
+                    onDismissLogUndo = viewModel::dismissLogUndo,
+                    onConsumeScrollToExercise = viewModel::consumeScrollToExercise,
+                    onSetCustomPart = viewModel::setCustomPart,
                     onSetExerciseUnit = viewModel::setExerciseUnit,
                     onSetPlateConfig = viewModel::setPlateConfig,
                     onSetExerciseTarget = viewModel::setExerciseTarget,
@@ -372,6 +383,8 @@ class MainActivity : ComponentActivity() {
                     onSetSkin = viewModel::setSkin,
                     onSetCycle = viewModel::setCycle,
                     onSetAutoRest = viewModel::setAutoRest,
+                    onSetRestVibrate = viewModel::setRestVibrate,
+                    onSetRestVoiceMode = viewModel::setRestVoiceMode,
                     onSetReminder = { enabled, hour, min ->
                         if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -447,6 +460,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        viewModel.refreshActiveDraftFromDisk()
         viewModel.refreshHealthAndSampleSteps()
         // 切回前台时自动刷新打卡地球（5 分钟节流）并补传离线打卡队列
         viewModel.refreshGlobe(force = false)

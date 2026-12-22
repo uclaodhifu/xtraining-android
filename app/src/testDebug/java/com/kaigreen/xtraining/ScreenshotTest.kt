@@ -166,6 +166,9 @@ class ScreenshotTest {
             seenCount = 10
         )
 
+        val benchSet1 = SetRow(w = "60", r = "10", done = true, tag = "W")
+        val benchSet2 = SetRow(w = "85", r = "10", done = true)
+        val benchSet3 = SetRow(w = "85", r = "8", done = false)
         val todayWorkout = Workout(
             id = "demo-today",
             date = today,
@@ -174,17 +177,14 @@ class ScreenshotTest {
                 Exercise(
                     name = "卧推",
                     setup = "卧推凳平放 · 握距 1.5 倍肩宽",
-                    sets = listOf(
-                        SetRow(w = "85", r = "10"),
-                        SetRow(w = "85", r = "8+2")
-                    )
+                    sets = listOf(benchSet1, benchSet2, benchSet3)
                 ),
                 Exercise(
                     name = "上斜卧推",
                     setup = "座椅 4 档 · 靠背 3 档",
                     sets = listOf(
-                        SetRow(w = "70", r = "8", p = listOf(2, 1)),
-                        SetRow(w = "70", r = "8", p = listOf(2, 1))
+                        SetRow(w = "70", r = "8", p = listOf(2, 1), done = true),
+                        SetRow(w = "70", r = "8", p = listOf(2, 1), done = false)
                     )
                 ),
                 Exercise(
@@ -302,8 +302,24 @@ class ScreenshotTest {
             ),
             hasDraft = true,
             activeDraft = todayWorkout,
-            draftRestoredBanner = true,
-            restTimer = RestTimerState(running = true, totalSec = 90, remainingSec = 68, exerciseName = "卧推"),
+            activeSetId = benchSet3.localId,
+            draftRestoredBanner = false,
+            restTimer = RestTimerState(
+                running = true,
+                totalSec = 90,
+                remainingSec = 68,
+                exerciseName = "卧推",
+                fromTrigger = true,
+                nextExerciseId = todayWorkout.exercises[0].localId,
+                nextSetId = benchSet3.localId,
+                displayExercise = "卧推",
+                nextSetLabel = "2",
+                nextIndex = 3,
+                nextTotal = 3,
+                nextWeight = "85 kg",
+                nextWeightKg = "85",
+                nextReps = 8
+            ),
             gymState = demoGymState
         )
     }

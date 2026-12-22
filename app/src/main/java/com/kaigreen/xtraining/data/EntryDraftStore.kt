@@ -2,17 +2,130 @@ package com.kaigreen.xtraining.data
 
 import android.content.Context
 import com.kaigreen.xtraining.model.Day
+import com.kaigreen.xtraining.model.Exercise
+import com.kaigreen.xtraining.model.GymRef
+import com.kaigreen.xtraining.model.SetRow
 import com.kaigreen.xtraining.model.Workout
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.UUID
+
+/**
+ * 草稿专用持久化 DTO：单独保存每组/每个动作的 localId，确保进程重启后通知按钮仍能精确定位到同一组。
+ * 注意：localId 仅存在于本机 entryDraft.json，绝不写入 iOS 互导备份（BackupCodec）。
+ */
+@Serializable
+internal data class DraftSetRowDto(
+    val localId: String = "",
+    val w: String = "",
+    val r: String = "",
+    val min: String = "",
+    val p: List<Int>? = null,
+    val inkW: String? = null,
+    val inkR: String? = null,
+    val done: Boolean? = null,
+    val tag: String? = null
+) {
+    fun toModel(): SetRow = SetRow(
+        w = w,
+        r = r,
+        min = min,
+        p = p,
+        inkW = inkW,
+        inkR = inkR,
+        done = done,
+        tag = tag,
+        localId = localId.ifBlank { UUID.randomUUID().toString() }
+    )
+}
+
+@Serializable
+internal data class DraftExerciseDto(
+    val localId: String = "",
+    val name: String = "",
+    val sets: List<DraftSetRowDto> = emptyList(),
+    val inkName: String? = null,
+    val setup: String? = null
+) {
+    fun toModel(): Exercise = Exercise(
+        name = name,
+        sets = sets.map { it.toModel() },
+        inkName = inkName,
+        setup = setup,
+        localId = localId.ifBlank { UUID.randomUUID().toString() }
+    )
+}
+
+@Serializable
+internal data class DraftWorkoutDto(
+    val id: String = "",
+    val date: String = Day.today,
+    val parts: List<String> = emptyList(),
+    val title: String = "",
+    val exercises: List<DraftExerciseDto> = emptyList(),
+    val note: String = "",
+    val mood: Int? = null,
+    val createdAt: Double = 0.0,
+    val editedAt: Double = 0.0,
+    val gym: GymRef? = null
+) {
+    fun toModel(): Workout = Workout(
+        id = id.ifBlank { UUID.randomUUID().toString() },
+        date = date,
+        parts = parts,
+        title = title,
+        exercises = exercises.map { it.toModel() },
+        note = note,
+        mood = mood,
+        createdAt = createdAt,
+        editedAt = editedAt,
+        gym = gym
+    )
+
+    companion object {
+        fun from(w: Workout): DraftWorkoutDto = DraftWorkoutDto(
+            id = w.id,
+            date = w.date,
+            parts = w.parts,
+            title = w.title,
+            exercises = w.exercises.map { ex ->
+                DraftExerciseDto(
+                    localId = ex.localId,
+                    name = ex.name,
+                    sets = ex.sets.map { s ->
+                        DraftSetRowDto(
+                            localId = s.localId,
+                            w = s.w,
+                            r = s.r,
+                            min = s.min,
+                            p = s.p,
+                            inkW = s.inkW,
+                            inkR = s.inkR,
+                            done = s.done,
+                            tag = s.tag
+                        )
+                    },
+                    inkName = ex.inkName,
+                    setup = ex.setup
+                )
+            },
+            note = w.note,
+            mood = w.mood,
+            createdAt = w.createdAt,
+            editedAt = w.editedAt,
+            gym = w.gym
+        )
+    }
+}
 
 /**
  * 训练自动保存草稿（对齐 iOS DragDraft.swift 的 EntryDraft）：
  * - 原子写入 filesDir/entryDraft.json（先写 .tmp 再 rename）
+ * - 单独保存每组/动作的固定 localId（兼容不含 localId 的旧草稿），绝不写入互导备份 JSON
  * - 同步维护轻量布尔 hasDraft + hasDraftDay，首页只读轻量标志，不解码整份 JSON
  * - 动作和备注均为空时自动删掉草稿；跨天草稿自动清理
- * - 草稿不进入备份 JSON
  */
 class EntryDraftStore(
     private val draftDir: File,
@@ -57,7 +170,7 @@ class EntryDraftStore(
             return
         }
         if (!draftDir.exists()) draftDir.mkdirs()
-        val encoded = json.encodeToString(workout)
+        val encoded = json.encodeToString(DraftWorkoutDto.from(workout))
         tempFile.writeText(encoded, Charsets.UTF_8)
         if (draftFile.exists()) draftFile.delete()
         if (!tempFile.renameTo(draftFile)) {
@@ -67,14 +180,14 @@ class EntryDraftStore(
         prefs.putDraftMeta(true, workout.date)
     }
 
-    /** 读取今天的草稿；不是今天的自动清掉并返回 null */
+    /** 读取今天的草稿（还原每组固定 localId）；不是今天的自动清掉并返回 null */
     fun load(today: String = Day.today): Workout? {
         if (!draftFile.exists()) {
             if (prefs.getBoolean(KEY_HAS_DRAFT, false)) clear()
             return null
         }
         val parsed = runCatching {
-            json.decodeFromString<Workout>(draftFile.readText(Charsets.UTF_8))
+            json.decodeFromString<DraftWorkoutDto>(draftFile.readText(Charsets.UTF_8)).toModel()
         }.getOrNull()
         if (parsed == null || parsed.date != today) {
             clear()
