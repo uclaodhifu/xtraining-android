@@ -39,6 +39,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kaigreen.xtraining.data.OverloadEngine
 import com.kaigreen.xtraining.data.PetalSlice
+import com.kaigreen.xtraining.data.ProgressColors
+import com.kaigreen.xtraining.data.ProgressJudge
 import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.ui.UiState
 import com.kaigreen.xtraining.ui.theme.*
@@ -218,7 +220,9 @@ private fun StrengthOverloadTab(
             globalLb = state.settings.globalLb,
             perExerciseUnit = state.settings.perExerciseUnit,
             exerciseUnits = state.settings.exerciseUnits,
-            customPartMap = state.settings.customPartMap
+            customPartMap = state.settings.customPartMap,
+            cycle = state.settings.cycle,
+            exerciseTargets = state.settings.exerciseTargets
         )
     }
     val activeSummary = remember(summaries, selectedExName) {
@@ -479,9 +483,10 @@ private fun StrengthOverloadTab(
                     val last = sum.points.last()
                     val exTargetKg = state.settings.exerciseTargets[sum.name]
                     val (badgeText, badgeColor) = when (sum.state) {
-                        OverloadState.DONE -> (if (isZh) "已进步" else "Improved") to p.trendUp
-                        OverloadState.SAME -> (if (isZh) "持平" else "Even") to cs.onSurfaceVariant
-                        OverloadState.MISS -> (if (isZh) "没完成" else "Missed") to p.trendDown
+                        OverloadState.DONE -> (if (isZh) "↑ 进步" else "↑ Up") to ProgressColors.up
+                        OverloadState.SAME -> (if (isZh) "= 持平" else "= Same") to cs.onSurfaceVariant
+                        OverloadState.MISS -> (if (isZh) "↓ 退步" else "↓ Down") to ProgressColors.down
+                        OverloadState.DELOAD -> (if (isZh) "↓ 减载" else "↓ Deload") to ProgressColors.deload
                         OverloadState.NONE -> (if (isZh) "第一次" else "First") to cs.onSurfaceVariant
                     }
                     Column(
@@ -534,19 +539,35 @@ private fun StrengthOverloadTab(
                         }
                         Spacer(Modifier.height(4.dp))
                         val latestStr = "${WU.fmtNum(WU.display(last.weightKg, inLb))}$unit × ${WU.fmtNum(last.reps)}"
-                        val nextStr = "${WU.fmtNum(WU.display(sum.nextTargetKg, inLb))}$unit × ${WU.fmtNum(sum.nextTargetReps)}"
+                        val targetInfo = sum.target
+                        val nextStr = if (exTargetKg != null) {
+                            "${WU.fmtNum(WU.display(exTargetKg, inLb))}$unit"
+                        } else if (targetInfo != null && targetInfo.weight != null) {
+                            "${WU.fmtNum(WU.display(targetInfo.weight, inLb))}$unit × ${targetInfo.range.text}"
+                        } else {
+                            "${WU.fmtNum(WU.display(sum.nextTargetKg, inLb))}$unit × ${WU.fmtNum(sum.nextTargetReps)}"
+                        }
                         Text(
                             text = if (isZh) "最近 $latestStr · 下次目标 $nextStr" else "Last $latestStr · Next $nextStr",
                             color = cs.onSurfaceVariant,
                             fontSize = 13.sp,
                             style = TextStyle(fontFeatureSettings = "tnum")
                         )
-                        if (sum.addWeightReady) {
+                        if (exTargetKg == null && targetInfo != null &&
+                            (targetInfo.kind == ProgressJudge.TargetKind.ADD_WEIGHT || targetInfo.kind == ProgressJudge.TargetKind.DELOAD)
+                        ) {
+                            val lastHistorySets = OverloadEngine.historySetsForExercise(state.workouts, sum.name).lastOrNull()
+                            val workingCount = lastHistorySets?.let { ProgressJudge.scoredSets(it).size } ?: 1
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = if (isZh) "已连续 2 次达到 12 次，下次可以尝试加重至 $nextStr"
-                                else "Hit 12+ reps twice in a row. Try $nextStr next",
-                                color = cs.primary,
+                                text = targetInfo.reason(
+                                    lastWeight = last.weightKg,
+                                    sets = workingCount,
+                                    unit = unit,
+                                    inLb = inLb,
+                                    isChinese = isZh
+                                ),
+                                color = if (targetInfo.kind == ProgressJudge.TargetKind.DELOAD) ProgressColors.deload else ProgressColors.up,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium
                             )

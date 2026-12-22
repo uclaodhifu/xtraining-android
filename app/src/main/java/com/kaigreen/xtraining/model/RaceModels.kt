@@ -136,7 +136,7 @@ data class ScienceRules(
     val longTip: String = ""
 )
 
-enum class OverloadState { NONE, DONE, SAME, MISS }
+enum class OverloadState { NONE, DONE, SAME, MISS, DELOAD }
 
 data class OverloadPoint(
     val date: String,
@@ -155,5 +155,6 @@ data class ExerciseOverloadSummary(
     val addWeightReady: Boolean,
     val nextTargetKg: Double,
     val nextTargetReps: Double,
-    val gainPct: Double?
+    val gainPct: Double?,
+    val target: com.kaigreen.xtraining.data.ProgressJudge.Target? = null
 )

@@ -112,6 +112,9 @@ object WU {
         return storeKgString(toKg(v, fromLb))
     }
 
+    /** 显示换算文本：fmtNum(display(kg, inLb)) */
+    fun displayText(kg: Double, inLb: Boolean): String = fmtNum(display(kg, inLb))
+
     /** 把内部存储 kg 字符串格式化为界面显示值 */
     fun displayStringFromStoredKg(raw: String, inLb: Boolean): String {
         val cleaned = raw.trim()
