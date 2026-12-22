@@ -26,7 +26,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.testTag
+import com.kaigreen.xtraining.data.HabitKind
+import com.kaigreen.xtraining.data.HabitLayout
 import com.kaigreen.xtraining.data.HealthConnectionState
+import com.kaigreen.xtraining.data.HomeHeroLogic
+import com.kaigreen.xtraining.data.HomeLayout
+import com.kaigreen.xtraining.data.HomeModule
+import com.kaigreen.xtraining.data.HomePhase
+import com.kaigreen.xtraining.data.HomeTodo
+import com.kaigreen.xtraining.data.HomeWeekPlan
+import com.kaigreen.xtraining.data.MoodEntry
 import com.kaigreen.xtraining.data.OverloadEngine
 import com.kaigreen.xtraining.data.ProgressColors
 import com.kaigreen.xtraining.data.ProgressJudge
@@ -35,7 +45,6 @@ import com.kaigreen.xtraining.data.SleepNight
 import com.kaigreen.xtraining.data.TimedExercise
 import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.ui.UiState
-import com.kaigreen.xtraining.ui.globe.GlobeHomeCard
 import com.kaigreen.xtraining.ui.theme.*
 import java.text.NumberFormat
 import java.time.Instant
@@ -64,6 +73,8 @@ fun HomeScreen(
     onSelectCycleDay: (Int) -> Unit,
     onToggleRest: () -> Unit,
     onStartOrContinue: () -> Unit,
+    onOpenReadOnlySummary: (Workout) -> Unit = {},
+    onOpenExerciseInLog: (String) -> Unit = {},
     onFinishToday: () -> Unit,
     onOpenCycleEditor: () -> Unit,
     onOpenWeight: () -> Unit,
@@ -73,16 +84,25 @@ fun HomeScreen(
     onTapStepsCard: () -> Unit,
     onTapSleepCard: () -> Unit,
     onEditWorkout: (Workout) -> Unit,
+    onAddWater: (Int) -> Unit = {},
+    onCheckSupplementFromHome: (Supplement) -> Unit = {},
+    onDismissHomeUndo: () -> Unit = {},
+    onSaveHomeLayout: (String, String) -> Unit = { _, _ -> },
+    onSaveMood: (MoodEntry) -> Unit = {},
+    onSaveHabitLayout: (String, String) -> Unit = { _, _ -> },
+    onRequestExtraHabitHcPermission: (HabitKind) -> Unit = {},
     isHomeTabActive: Boolean = true,
     onOpenGlobe: () -> Unit = {},
     staticGlobeSpinDeg: Double? = null
 ) {
-    val p = LocalXtPalette.current
     val cs = MaterialTheme.colorScheme
     val isZh = LocalIsChinese.current
     val view = LocalView.current
     val scroll = rememberScrollState()
     var expandToday by remember { mutableStateOf(false) }
+    var showMoodSheet by remember { mutableStateOf(false) }
+    var showLayoutEditor by remember { mutableStateOf(false) }
+    var showHabitEditor by remember { mutableStateOf(false) }
 
     val dateHeader = remember(isZh) {
         val now = LocalDate.now()
@@ -100,116 +120,307 @@ fun HomeScreen(
     val isDone = state.today in state.settings.doneDays && trained
     val isRestOnly = isRest && !trained && state.pickedParts == null && !state.hasDraft
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .verticalScroll(scroll)
-            .padding(horizontal = 16.dp)
-            .padding(top = 12.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
+    val phase = HomeHeroLogic.homePhase(
+        hasDraft = state.hasDraft,
+        trained = trained,
+        isRestOnly = isRestOnly,
+        done = isDone
+    )
+    val collapseForDraft = HomeHeroLogic.shouldCollapseHomeModules(state.hasDraft)
+
+    val weekPlan = remember(
+        state.settings.cycle, state.workouts, state.settings.restDays, state.today, state.settings.customPartMap, isZh
     ) {
-        // 1. 顶栏 XTRAINING 字标（沿用 1.0）+ 日期 + 快捷加号（弹出底部记录面板）
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+        HomeWeekPlan.build(
+            cycle = state.settings.cycle,
+            workouts = state.workouts,
+            restDays = state.settings.restDays,
+            today = state.today,
+            customPartMap = state.settings.customPartMap,
+            isChinese = isZh
+        )
+    }
+
+    val nowMinutes = remember {
+        val t = LocalTime.now()
+        t.hour * 60 + t.minute
+    }
+    val todayWaterMl = state.settings.waterByDay[state.today] ?: 0
+    val todayIntakeLogs = remember(state.intakeLogs, state.today) {
+        state.intakeLogs.filter { it.date == state.today }
+    }
+    val hiddenHabits = remember(state.settings.habitHiddenRaw) {
+        HabitLayout.hidden(state.settings.habitHiddenRaw)
+    }
+    val todoOutput = remember(
+        phase, todayWaterMl, state.todayNutrition.protein, state.todayDietTarget.protein,
+        state.health.todaySteps, state.settings.stepGoal, state.supplements, todayIntakeLogs,
+        nowMinutes, hiddenHabits, isZh
+    ) {
+        HomeTodo.evaluate(
+            phase = phase,
+            waterMl = todayWaterMl,
+            proteinG = state.todayNutrition.protein,
+            proteinGoalG = state.todayDietTarget.protein,
+            steps = state.health.todaySteps,
+            stepGoal = state.settings.stepGoal,
+            supplements = state.supplements,
+            intakeLogsToday = todayIntakeLogs,
+            nowMinutes = nowMinutes,
+            hiddenHabits = hiddenHabits,
+            isChinese = isZh
+        )
+    }
+
+    val visibleModules = remember(state.settings.homeOrderRaw, state.settings.homeHiddenRaw) {
+        HomeLayout.visible(state.settings.homeOrderRaw, state.settings.homeHiddenRaw)
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .verticalScroll(scroll)
+                .padding(horizontal = 16.dp)
+                .padding(top = 10.dp, bottom = 108.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            Column {
-                Text(
-                    text = dateHeader,
-                    color = cs.onSurfaceVariant,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium
-                )
-                Spacer(Modifier.height(2.dp))
-                XLogoHeader()
-            }
-            FilledTonalIconButton(
-                onClick = {
-                    Haptics.tap(view)
-                    onStartOrContinue()
-                },
-                modifier = Modifier.size(42.dp)
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(22.dp))
-            }
-        }
-
-        // 2. 今天练什么 一体大卡（上半区渐变大 X 卡严格沿用 1.0）
-        HeroPlanCard(
-            state = state,
-            chosenParts = chosenParts,
-            trained = trained,
-            isRestOnly = isRestOnly,
-            isDone = isDone,
-            onTogglePart = onTogglePart,
-            onSelectCycleDay = onSelectCycleDay,
-            onToggleRest = onToggleRest,
-            onStartOrContinue = onStartOrContinue,
-            onFinishToday = onFinishToday,
-            onOpenCycleEditor = onOpenCycleEditor
-        )
-
-        // 2.5 打卡地球首页卡（大 X 卡下方、数据格子上方；滚动中或离开首页时暂停自转省电）
-        GlobeHomeCard(
-            gymState = state.gymState,
-            paused = !isHomeTabActive || scroll.isScrollInProgress,
-            onOpenGlobe = onOpenGlobe,
-            staticSpinDeg = staticGlobeSpinDeg
-        )
-
-        // 3. 今日训练卡
-        if (trained) {
-            TodayTrainingSection(
-                state = state,
-                expanded = expandToday,
-                onToggleExpand = { expandToday = !expandToday },
-                onOpenLatest = { todays.lastOrNull()?.let(onEditWorkout) }
+            // 1. 顶栏：XTRAINING 字标 + 心情 + 40dp 小地球 + 「+」
+            HomeTopBar(
+                dateHeader = dateHeader,
+                todayMood = state.settings.moodByDay[state.today],
+                gymState = state.gymState,
+                isHomeTabActive = isHomeTabActive,
+                isScrolling = scroll.isScrollInProgress,
+                staticGlobeSpinDeg = staticGlobeSpinDeg,
+                onOpenMood = { showMoodSheet = true },
+                onOpenGlobe = onOpenGlobe,
+                onQuickAdd = onStartOrContinue
             )
-        }
 
-        // 4. 身体数据墙（Pixel M3 surfaceContainer 卡片，2 列网格）
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (isZh) "身体数据" else "Body Data",
-                    color = cs.onBackground,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                TextButton(onClick = onOpenProgress) {
-                    Text(
-                        text = if (isZh) "进步详情" else "Progress",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold
+            // 2. 四态渐变大 X 卡（高度严格 256dp 不变）
+            HeroPlanCard(
+                state = state,
+                phase = phase,
+                chosenParts = chosenParts,
+                trained = trained,
+                isRestOnly = isRestOnly,
+                isDone = isDone,
+                onTogglePart = onTogglePart,
+                onSelectCycleDay = onSelectCycleDay,
+                onToggleRest = onToggleRest,
+                onStartOrContinue = onStartOrContinue,
+                onOpenSummary = {
+                    todays.lastOrNull()?.let(onOpenReadOnlySummary) ?: onStartOrContinue()
+                },
+                onFinishToday = onFinishToday,
+                onOpenCycleEditor = onOpenCycleEditor
+            )
+
+            // 2.5 练到一半（仅当存在草稿时）：收起这周计划和今天还差，大卡下面紧跟「今天的动作」
+            if (collapseForDraft) {
+                state.activeDraft?.let { draft ->
+                    MidWorkoutExercisesCard(
+                        draft = draft,
+                        state = state,
+                        onOpenExerciseInLog = onOpenExerciseInLog
                     )
                 }
             }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                WeightDataTile(state = state, modifier = Modifier.weight(1f), onClick = onOpenWeight)
-                Sets7DataTile(state = state, modifier = Modifier.weight(1f), onClick = onOpenProgress)
+            // 3. 按用户可编辑顺序渲染首页模块（默认：这周计划、今日训练、今天还差、身体数据、习惯追踪、训练记录）
+            visibleModules.forEach { module ->
+                when (module) {
+                    HomeModule.WEEK -> {
+                        if (!collapseForDraft) {
+                            HomeWeekCard(
+                                weekPlan = weekPlan,
+                                onOpenCycleEditor = onOpenCycleEditor
+                            )
+                        }
+                    }
+
+                    HomeModule.TODAY -> {
+                        if (trained) {
+                            TodayTrainingSection(
+                                state = state,
+                                expanded = expandToday,
+                                onToggleExpand = { expandToday = !expandToday },
+                                onOpenLatest = { todays.lastOrNull()?.let(onEditWorkout) }
+                            )
+                        }
+                    }
+
+                    HomeModule.TODO -> {
+                        if (!collapseForDraft) {
+                            HomeTodoCard(
+                                phase = phase,
+                                todo = todoOutput,
+                                supplements = state.supplements,
+                                onAddWater = onAddWater,
+                                onOpenDiet = onOpenDiet,
+                                onCheckSupplement = onCheckSupplementFromHome,
+                                onTapSteps = onTapStepsCard
+                            )
+                            if (phase == HomePhase.AFTER && state.settings.cycle.on) {
+                                TomorrowPlanCard(
+                                    cycle = state.settings.cycle,
+                                    today = state.today,
+                                    customPartMap = state.settings.customPartMap,
+                                    onOpenCycleEditor = onOpenCycleEditor
+                                )
+                            }
+                        }
+                    }
+
+                    HomeModule.BODY -> {
+                        HomeBodyStatsSection(
+                            state = state,
+                            onOpenWeight = onOpenWeight,
+                            onOpenProgress = onOpenProgress,
+                            onTapSleepCard = onTapSleepCard,
+                            onTapStepsCard = onTapStepsCard,
+                            onOpenDiet = onOpenDiet,
+                            onOpenSupplements = onOpenSupplements
+                        )
+                    }
+
+                    HomeModule.HABITS -> {
+                        HomeHabitsSection(
+                            state = state,
+                            onAddWater = onAddWater,
+                            onOpenDiet = onOpenDiet,
+                            onTapSleep = onTapSleepCard,
+                            onTapSteps = onTapStepsCard,
+                            onOpenHabitEditor = { showHabitEditor = true }
+                        )
+                    }
+
+                    HomeModule.LOG -> {
+                        HomeRecentWorkoutsSection(
+                            state = state,
+                            onEditWorkout = onEditWorkout,
+                            onOpenProgress = onOpenProgress
+                        )
+                    }
+                }
             }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                PrDataTile(state = state, modifier = Modifier.weight(1f), onClick = onOpenProgress)
-                StreakDataTile(state = state, modifier = Modifier.weight(1f), onClick = onOpenProgress)
+            // 4. 底部「编辑首页」入口
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                TextButton(
+                    onClick = {
+                        Haptics.tap(view)
+                        showLayoutEditor = true
+                    }
+                ) {
+                    Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (isZh) "编辑首页" else "Edit Home",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
+        }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SleepDataTile(state = state, modifier = Modifier.weight(1f), onClick = onTapSleepCard)
-                StepsDataTile(state = state, modifier = Modifier.weight(1f), onClick = onTapStepsCard)
-            }
+        // 首页喝水 / 补剂一键撤销条（悬浮在底栏上方）
+        UndoBar(
+            item = state.homeUndoItem,
+            onDismiss = onDismissHomeUndo,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 86.dp)
+        )
+    }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                DietDataTile(state = state, modifier = Modifier.weight(1f), onClick = onOpenDiet)
-                SupplementsDataTile(state = state, modifier = Modifier.weight(1f), onClick = onOpenSupplements)
+    if (showMoodSheet) {
+        MoodPickerSheet(
+            today = state.today,
+            existing = state.settings.moodByDay[state.today],
+            onSave = onSaveMood,
+            onDismiss = { showMoodSheet = false }
+        )
+    }
+
+    if (showLayoutEditor) {
+        HomeLayoutEditorSheet(
+            orderRaw = state.settings.homeOrderRaw,
+            hiddenRaw = state.settings.homeHiddenRaw,
+            onSave = onSaveHomeLayout,
+            onDismiss = { showLayoutEditor = false }
+        )
+    }
+
+    if (showHabitEditor) {
+        HabitEditorSheet(
+            orderRaw = state.settings.habitOrderRaw,
+            hiddenRaw = state.settings.habitHiddenRaw,
+            onRequestExtraHcPermission = onRequestExtraHabitHcPermission,
+            onSave = onSaveHabitLayout,
+            onDismiss = { showHabitEditor = false }
+        )
+    }
+}
+
+@Composable
+private fun HomeBodyStatsSection(
+    state: UiState,
+    onOpenWeight: () -> Unit,
+    onOpenProgress: () -> Unit,
+    onTapSleepCard: () -> Unit,
+    onTapStepsCard: () -> Unit,
+    onOpenDiet: () -> Unit,
+    onOpenSupplements: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val isZh = LocalIsChinese.current
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (isZh) "身体数据" else "Body Stats",
+                color = cs.onBackground,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold
+            )
+            TextButton(onClick = onOpenProgress) {
+                Text(
+                    text = if (isZh) "进步详情" else "Progress",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            WeightDataTile(state = state, modifier = Modifier.weight(1f), onClick = onOpenWeight)
+            Sets7DataTile(state = state, modifier = Modifier.weight(1f), onClick = onOpenProgress)
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            PrDataTile(state = state, modifier = Modifier.weight(1f), onClick = onOpenProgress)
+            StreakDataTile(state = state, modifier = Modifier.weight(1f), onClick = onOpenProgress)
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            SleepDataTile(state = state, modifier = Modifier.weight(1f), onClick = onTapSleepCard)
+            StepsDataTile(state = state, modifier = Modifier.weight(1f), onClick = onTapStepsCard)
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            DietDataTile(state = state, modifier = Modifier.weight(1f), onClick = onOpenDiet)
+            SupplementsDataTile(state = state, modifier = Modifier.weight(1f), onClick = onOpenSupplements)
         }
     }
 }
@@ -217,6 +428,7 @@ fun HomeScreen(
 @Composable
 private fun HeroPlanCard(
     state: UiState,
+    phase: HomePhase,
     chosenParts: List<String>,
     trained: Boolean,
     isRestOnly: Boolean,
@@ -225,6 +437,7 @@ private fun HeroPlanCard(
     onSelectCycleDay: (Int) -> Unit,
     onToggleRest: () -> Unit,
     onStartOrContinue: () -> Unit,
+    onOpenSummary: () -> Unit,
     onFinishToday: () -> Unit,
     onOpenCycleEditor: () -> Unit
 ) {
@@ -233,77 +446,102 @@ private fun HeroPlanCard(
     val view = LocalView.current
     val todays = state.todaysWorkouts
     val todaySets = todays.sumOf { it.setCount(state.settings.customPartMap) }
-    val todayExCount = todays.sumOf { it.exercises.size }
-    val estMin = max(15, todaySets * 4)
+    val cycle = state.settings.cycle
+    val curIdx = cycle.index(state.today)
+    val todayPlanExs = if (cycle.on) cycle.plan(curIdx) else emptyList()
 
-    val tagText = when {
-        isDone -> if (isZh) "今天练完了" else "Workout Done"
-        else -> if (isZh) "今天练什么" else "Today's Plan"
+    val duringContent = remember(
+        phase, state.hasDraft, state.activeDraft, todays, state.settings.customPartMap, state.settings.timedMap, isZh
+    ) {
+        if (phase == HomePhase.DURING) {
+            HomeHeroLogic.duringHeroContent(
+                draft = if (state.hasDraft) state.activeDraft else null,
+                todays = todays,
+                targetSetsForSaved = todayPlanExs.sumOf { it.sets }.takeIf { it > 0 } ?: 16,
+                customPartMap = state.settings.customPartMap,
+                timedMap = state.settings.timedMap,
+                previousSets = { exName -> state.previousSets(exName, state.today) },
+                isLbFor = { exName -> state.isLbFor(exName) },
+                isChinese = isZh
+            )
+        } else null
     }
 
-    val titleText = when {
-        isRestOnly -> if (isZh) "休息日" else "Rest Day"
-        todays.isNotEmpty() -> {
+    val tagText = when (phase) {
+        HomePhase.BEFORE -> if (isZh) "今天练什么 ›" else "Today's Plan ›"
+        HomePhase.DURING -> duringContent?.tag ?: if (isZh) "正在练" else "Training"
+        HomePhase.AFTER -> if (isZh) "今天练完了" else "Workout Done"
+        HomePhase.REST -> if (isZh) "今天练什么" else "Today's Plan"
+    }
+
+    val titleText = when (phase) {
+        HomePhase.REST -> if (isZh) "休息日" else "Rest Day"
+        HomePhase.DURING -> duringContent?.title ?: if (isZh) "正在练" else "Training"
+        HomePhase.AFTER -> {
             val tp = Parts.sortParts(todays.flatMap { it.parts })
             if (tp.isNotEmpty()) DataVocab.partsJoined(tp, " + ", isZh)
             else if (isZh) "力量训练" else "Strength"
         }
-        chosenParts.isNotEmpty() -> {
-            val joined = DataVocab.partsJoined(chosenParts, " + ", isZh)
-            if (isZh) "今天练$joined" else "Today: $joined"
-        }
-        else -> if (isZh) "今天练什么" else "Today's Plan"
-    }
-
-    val subtitleText = when {
-        isRestOnly -> if (isZh) "肌肉是在休息的时候长起来的，好好吃、好好睡" else "Muscles grow while resting. Eat and sleep well"
-        trained -> {
-            val targetSets = 16
-            val left = max(0, targetSets - todaySets)
-            if (isDone || left == 0) {
-                if (isZh) "已完成 $todaySets 组 · 已练约 $estMin 分钟" else "$todaySets sets done · ~$estMin min"
+        HomePhase.BEFORE -> {
+            if (chosenParts.isNotEmpty()) {
+                val joined = DataVocab.partsJoined(chosenParts, " + ", isZh)
+                if (isZh) "今天练$joined" else "Today: $joined"
             } else {
-                if (isZh) "还差 $left 组 · 已练约 $estMin 分钟" else "$left sets left · ~$estMin min"
-            }
-        }
-        state.settings.cycle.on -> {
-            val c = state.settings.cycle
-            val curIdx = c.index(state.today)
-            val step = c.effectiveParts(curIdx, state.settings.customPartMap)
-            val dayLbl = c.dayLabel(curIdx, isZh)
-            if (step.isEmpty()) {
-                if (isZh) "$dayLbl · 按计划今天休息" else "$dayLbl · Rest day"
-            } else {
-                val nm = Cycle.stepName(step, isZh)
-                "$dayLbl · $nm"
-            }
-        }
-        state.workouts.isEmpty() -> if (isZh) "还没有记录，先从一个部位开始吧" else "No logs yet. Pick a muscle group to start"
-        else -> {
-            val longest = Parts.strength.map { part ->
-                val lastDay = state.workouts.firstOrNull { part in it.parts }?.date
-                val days = if (lastDay == null) 99 else Day.between(lastDay, state.today)
-                part to days
-            }.maxByOrNull { it.second }
-            when {
-                longest == null -> ""
-                longest.second >= 99 -> if (isZh) "${longest.first}还没练过" else "${DataVocab.partLabel(longest.first, false)} not trained yet"
-                longest.second == 0 -> if (isZh) "今天都练过了，休息一下也不错" else "Everything trained today"
-                else -> if (isZh) "${longest.first}已经 ${longest.second} 天没练了" else "${DataVocab.partLabel(longest.first, false)} resting ${longest.second}d"
+                if (isZh) "今天练什么" else "Today's Plan"
             }
         }
     }
 
-    val buttonText = when {
-        isDone && !state.hasDraft -> if (isZh) "查看今天训练" else "View Today's Workout"
-        trained || state.hasDraft -> if (isZh) "继续训练" else "Continue Workout"
-        isRestOnly -> if (isZh) "照常训练" else "Train Anyway"
-        chosenParts.isEmpty() -> if (isZh) "开始训练" else "Start Workout"
-        else -> {
-            val joined = DataVocab.partsJoined(chosenParts, "+", isZh)
-            if (isZh) "开始训练 · $joined" else "Start · $joined"
+    val subtitleText = when (phase) {
+        HomePhase.REST -> if (isZh) "肌肉是在休息的时候长起来的，好好吃、好好睡" else "Muscles grow while resting. Eat and sleep well"
+        HomePhase.DURING -> duringContent?.subtitle.orEmpty()
+        HomePhase.AFTER -> HomeHeroLogic.afterHeroSubtitle(
+            todays = todays,
+            customPartMap = state.settings.customPartMap,
+            timedMap = state.settings.timedMap,
+            globalLb = state.settings.globalLb,
+            isChinese = isZh
+        )
+        HomePhase.BEFORE -> {
+            if (cycle.on && todayPlanExs.isNotEmpty()) {
+                val setsTotal = todayPlanExs.sumOf { it.sets }
+                val estMin = max(15, setsTotal * 4)
+                if (isZh) "${todayPlanExs.size} 个动作 · $setsTotal 组 · 约 $estMin 分钟"
+                else "${todayPlanExs.size} exercises · $setsTotal sets · ~$estMin min"
+            } else if (cycle.on && cycle.steps.isNotEmpty()) {
+                val step = cycle.effectiveParts(curIdx, state.settings.customPartMap)
+                val dayLbl = cycle.dayLabel(curIdx, isZh)
+                if (step.isEmpty()) {
+                    if (isZh) "$dayLbl · 按计划今天休息" else "$dayLbl · Rest day"
+                } else {
+                    "$dayLbl · ${Cycle.stepName(step, isZh)}"
+                }
+            } else if (state.workouts.isEmpty()) {
+                if (isZh) "还没有记录，先从一个部位开始吧" else "No logs yet. Pick a muscle group to start"
+            } else {
+                val longest = Parts.strength.map { part ->
+                    val lastDay = state.workouts.firstOrNull { part in it.parts }?.date
+                    val days = if (lastDay == null) 99 else Day.between(lastDay, state.today)
+                    part to days
+                }.maxByOrNull { it.second }
+                when {
+                    longest == null -> ""
+                    longest.second >= 99 -> if (isZh) "${longest.first}还没练过" else "${DataVocab.partLabel(longest.first, false)} not trained yet"
+                    longest.second == 0 -> if (isZh) "今天都练过了，休息一下也不错" else "Everything trained today"
+                    else -> if (isZh) "${longest.first}已经 ${longest.second} 天没练了" else "${DataVocab.partLabel(longest.first, false)} resting ${longest.second}d"
+                }
+            }
         }
     }
+
+    val buttonText = when (phase) {
+        HomePhase.BEFORE -> if (isZh) "开始训练" else "Start Workout"
+        HomePhase.DURING -> if (isZh) "继续训练" else "Continue Workout"
+        HomePhase.AFTER -> if (isZh) "看小结" else "View Summary"
+        HomePhase.REST -> if (isZh) "照常训练" else "Train Anyway"
+    }
+
+    val heroProgress = if (phase == HomePhase.DURING) duringContent?.progress else null
 
     val cardShape = RoundedCornerShape(28.dp)
     Column(
@@ -312,11 +550,12 @@ private fun HeroPlanCard(
             .clip(cardShape)
             .background(cs.surfaceContainer)
     ) {
-        // 上半区：渐变大 X 卡，严格沿用 1.0，一个像素不改
+        // 上半区：渐变大 X 卡，高度严格 256dp、X 图形、按钮大小、标题字号一个像素不变
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(256.dp)
+                .height(HomeHeroLogic.HERO_HEIGHT_DP.dp)
+                .testTag("hero_x_card")
                 .background(XtColors.HeroCardBg)
         ) {
             Canvas(modifier = Modifier.matchParentSize()) {
@@ -353,9 +592,14 @@ private fun HeroPlanCard(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = tagText,
-                        color = Color.White.copy(alpha = 0.68f),
+                        color = Color.White.copy(alpha = 0.72f),
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (phase == HomePhase.BEFORE) {
+                            Modifier.clickable { onOpenCycleEditor() }
+                        } else Modifier
                     )
                     Text(
                         text = titleText,
@@ -365,68 +609,74 @@ private fun HeroPlanCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = subtitleText,
-                        color = Color.White.copy(alpha = 0.72f),
-                        fontSize = 14.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color.White.copy(alpha = 0.14f))
-                            .border(0.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(18.dp))
-                            .padding(vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly
-                    ) {
-                        HeroStatCell(todayExCount.toString(), if (isZh) "动作" else "Exercises")
-                        HeroStatCell(todaySets.toString(), if (isZh) "组" else "Sets")
-                        HeroStatCell(state.streakDays.toString(), if (isZh) "连续天数" else "Streak")
+                    if (subtitleText.isNotEmpty()) {
+                        Text(
+                            text = subtitleText,
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 14.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(fontFeatureSettings = "tnum")
+                        )
                     }
-
-                    val restGlass = (isRestOnly || (isDone && !state.hasDraft))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .clip(CircleShape)
-                            .background(if (restGlass) Color.White.copy(alpha = 0.16f) else Color.White)
-                            .border(
-                                width = if (restGlass) 0.75.dp else 0.dp,
-                                color = Color.White.copy(alpha = 0.45f),
-                                shape = CircleShape
-                            )
-                            .clickable {
-                                Haptics.tap(view)
-                                onStartOrContinue()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    // 练到一半（有草稿）时展示细进度条
+                    if (heroProgress != null) {
+                        Spacer(Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.22f))
                         ) {
-                            if (isDone && !state.hasDraft) {
-                                Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                            }
-                            Text(
-                                text = buttonText,
-                                color = if (restGlass) Color.White else Color(0xFF111114),
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(heroProgress.coerceIn(0f, 1f))
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(Color.White)
                             )
                         }
+                    }
+                }
+
+                val restGlass = (phase == HomePhase.REST || phase == HomePhase.AFTER)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .clip(CircleShape)
+                        .background(if (restGlass) Color.White.copy(alpha = 0.16f) else Color.White)
+                        .border(
+                            width = if (restGlass) 0.75.dp else 0.dp,
+                            color = Color.White.copy(alpha = 0.45f),
+                            shape = CircleShape
+                        )
+                        .clickable {
+                            Haptics.tap(view)
+                            if (phase == HomePhase.AFTER) onOpenSummary() else onStartOrContinue()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (phase == HomePhase.AFTER) {
+                            Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
+                        Text(
+                            text = buttonText,
+                            color = if (restGlass) Color.White else Color(0xFF111114),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
         }
 
-        // 下半区：Pixel M3 FilterChip 部位多选 + 分化周期 + 分级按钮
+        // 下半区：部位选择、周期选择保留到 PR 6 移至第二页，避免 PR 5 中间版本无法选部位
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -435,7 +685,6 @@ private fun HeroPlanCard(
         ) {
             if (state.settings.cycle.on && state.settings.cycle.steps.isNotEmpty()) {
                 val c = state.settings.cycle
-                val curIdx = c.index(state.today)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -498,27 +747,13 @@ private fun HeroPlanCard(
                     )
                 }
                 PixelOutlinedButton(
-                    text = if (state.settings.cycle.on) (if (isZh) "分化周期" else "Cycle") else (if (isZh) "+ 周期" else "+ Cycle"),
+                    text = if (state.settings.cycle.on) (if (isZh) "训练计划" else "Plan") else (if (isZh) "+ 计划" else "+ Plan"),
                     onClick = onOpenCycleEditor,
                     height = 42.dp,
                     icon = Icons.Rounded.Loop
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun HeroStatCell(value: String, label: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            text = value,
-            color = Color.White,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Bold,
-            style = TextStyle(fontFeatureSettings = "tnum")
-        )
-        Text(text = label, color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
     }
 }
 
@@ -659,8 +894,8 @@ private fun DataTileShell(
 ) {
     val p = LocalXtPalette.current
     val cs = MaterialTheme.colorScheme
-    val fg = XtColors.tileForeground(kind, p.isDark, completed)
-    val surface = XtColors.tileSurface(kind, p.isDark, cs.surfaceContainer)
+    val fg = HomeChipColor.accentForKind(kind, p.isDark, completed)
+    val surface = HomeChipColor.surface(p.isDark)
 
     GlassCard(
         modifier = modifier.heightIn(min = 116.dp),
@@ -728,7 +963,7 @@ private fun WeightDataTile(state: UiState, modifier: Modifier, onClick: () -> Un
     val p = LocalXtPalette.current
     val latest = state.latestWeight
     val prev = state.weights.dropLast(1).lastOrNull()
-    val fg = XtColors.tileForeground("weight", p.isDark)
+    val fg = HomeChipColor.accentForKind("weight", p.isDark)
 
     val value = latest?.let { WU.fmtNum(WU.round1HalfUp(it.kg)) } ?: "—"
     val sub = when {
@@ -760,7 +995,7 @@ private fun WeightDataTile(state: UiState, modifier: Modifier, onClick: () -> Un
 private fun Sets7DataTile(state: UiState, modifier: Modifier, onClick: () -> Unit) {
     val isZh = LocalIsChinese.current
     val p = LocalXtPalette.current
-    val fg = XtColors.tileForeground("volume", p.isDark)
+    val fg = HomeChipColor.accentForKind("volume", p.isDark)
     val bars = (6 downTo 0).map { offset ->
         val d = Day.add(state.today, -offset)
         state.workouts.filter { it.date == d }.sumOf { it.setCount(state.settings.customPartMap) }.toDouble()
@@ -824,7 +1059,7 @@ private fun StreakDataTile(state: UiState, modifier: Modifier, onClick: () -> Un
 private fun SleepDataTile(state: UiState, modifier: Modifier, onClick: () -> Unit) {
     val isZh = LocalIsChinese.current
     val p = LocalXtPalette.current
-    val fg = XtColors.tileForeground("sleep", p.isDark)
+    val fg = HomeChipColor.accentForKind("sleep", p.isDark)
     val night = state.health.lastNightSleep
 
     val value = if (night != null && night.asleepMinutes > 0) {
@@ -866,7 +1101,7 @@ private fun SleepDataTile(state: UiState, modifier: Modifier, onClick: () -> Uni
 private fun StepsDataTile(state: UiState, modifier: Modifier, onClick: () -> Unit) {
     val isZh = LocalIsChinese.current
     val p = LocalXtPalette.current
-    val fg = XtColors.tileForeground("steps", p.isDark)
+    val fg = HomeChipColor.accentForKind("steps", p.isDark)
     val h = state.health
     val activeSteps = h.state == HealthConnectionState.CONNECTED || h.state == HealthConnectionState.PHONE_SENSOR
     val steps = h.todaySteps ?: 0L

@@ -14,22 +14,24 @@ import androidx.compose.ui.unit.dp
 import com.kaigreen.xtraining.data.AppSkin
 import com.kaigreen.xtraining.data.AppearanceMode
 import com.kaigreen.xtraining.data.BarcodeLookupResult
+import com.kaigreen.xtraining.data.HabitKind
 import com.kaigreen.xtraining.data.HealthConnectionState
+import com.kaigreen.xtraining.data.MoodEntry
 import com.kaigreen.xtraining.data.RestVoiceMode
 import com.kaigreen.xtraining.data.globe.PreciseLocationResult
 import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.ui.diet.DietScreen
+import com.kaigreen.xtraining.ui.exlib.ExerciseDetailOverlay
+import com.kaigreen.xtraining.ui.exlib.ExerciseLibScreen
 import com.kaigreen.xtraining.ui.globe.*
 import com.kaigreen.xtraining.ui.home.HomeScreen
 import com.kaigreen.xtraining.ui.home.ManualSleepBottomSheet
 import com.kaigreen.xtraining.ui.home.XiaomiStepGuideDialog
-import com.kaigreen.xtraining.ui.hot.HotScreen
 import com.kaigreen.xtraining.ui.log.LogWorkoutBottomSheet
 import com.kaigreen.xtraining.ui.log.WorkoutSummaryOverlay
 import com.kaigreen.xtraining.ui.me.CycleEditorModal
 import com.kaigreen.xtraining.ui.me.MeScreen
 import com.kaigreen.xtraining.ui.progress.ProgressScreen
-import com.kaigreen.xtraining.ui.races.RacesScreen
 import com.kaigreen.xtraining.ui.theme.*
 import kotlinx.coroutines.launch
 
@@ -68,6 +70,14 @@ fun RootScreen(
     onStopTimedRun: () -> Unit = {},
     onSetTimedExercise: (String, Boolean) -> Unit = { _, _ -> },
     onOpenReadOnlySummary: (Workout) -> Unit = {},
+    onOpenExerciseInLog: (String) -> Unit = {},
+    onAddWater: (Int) -> Unit = {},
+    onCheckSupplementFromHome: (Supplement) -> Unit = {},
+    onDismissHomeUndo: () -> Unit = {},
+    onSaveHomeLayout: (String, String) -> Unit = { _, _ -> },
+    onSaveMood: (MoodEntry) -> Unit = {},
+    onSaveHabitLayout: (String, String) -> Unit = { _, _ -> },
+    onRequestExtraHabitHcPermission: (HabitKind) -> Unit = {},
     onReturnFromSummaryToEdit: () -> Unit = {},
     onUpdateSummaryMood: (Int?) -> Unit = {},
     onUpdateSummaryNote: (String) -> Unit = {},
@@ -139,13 +149,14 @@ fun RootScreen(
     staticGlobeSpinDeg: Double? = null
 ) {
     val isZh = LocalIsChinese.current
-    val pagerState = rememberPagerState(initialPage = initialTab.coerceIn(0, 4), pageCount = { 5 })
+    val pagerState = rememberPagerState(initialPage = initialTab.coerceIn(0, 3), pageCount = { 4 })
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showDietOverlay by remember { mutableStateOf(false) }
     var showGlobeOverlay by remember { mutableStateOf(false) }
     var openGymPageId by remember { mutableStateOf<String?>(null) }
+    var openExerciseDetail by remember { mutableStateOf<ExerciseInfo?>(null) }
     var showLifterPicker by remember { mutableStateOf(false) }
     var showTrainingShareSheet by remember { mutableStateOf(false) }
     var showBlockedUsersSheet by remember { mutableStateOf(false) }
@@ -174,19 +185,27 @@ fun RootScreen(
         }
     }
 
-    // B1 底栏 5 格严格对齐 iOS RootView.swift：首页 / 赛事 / 热门 / 进步 / 我
+    // v1.3 底栏 4 格对齐最新 iOS：首页 / 动作库 / 进步 / 我（赛事与热门由 FeatureFlags 关闭并保留代码）
     val navItems = remember(isZh) {
         listOf(
             NavTabItem(0, if (isZh) "首页" else "Home", Icons.Rounded.Home),
-            NavTabItem(1, if (isZh) "赛事" else "Races", Icons.Rounded.EmojiEvents),
-            NavTabItem(2, if (isZh) "热门" else "Trending", Icons.Rounded.LocalFireDepartment),
-            NavTabItem(3, if (isZh) "进步" else "Progress", Icons.Rounded.ShowChart),
-            NavTabItem(4, if (isZh) "我" else "Me", Icons.Rounded.Person)
+            NavTabItem(1, if (isZh) "动作库" else "Library", Icons.Rounded.MenuBook),
+            NavTabItem(2, if (isZh) "进步" else "Progress", Icons.Rounded.ShowChart),
+            NavTabItem(3, if (isZh) "我" else "Me", Icons.Rounded.Person)
         )
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
         when {
+            openExerciseDetail != null -> {
+                ExerciseDetailOverlay(
+                    info = openExerciseDetail!!,
+                    state = state,
+                    onBack = { openExerciseDetail = null },
+                    staticFrameIndex = if (staticGlobeSpinDeg != null) 0 else null
+                )
+            }
+
             openGymPageId != null -> {
                 GymPageScreen(
                     gymId = openGymPageId!!,
@@ -255,11 +274,13 @@ fun RootScreen(
                                 onSelectCycleDay = onSelectCycleDay,
                                 onToggleRest = onToggleRest,
                                 onStartOrContinue = onOpenNewOrTodayLogSheet,
+                                onOpenReadOnlySummary = onOpenReadOnlySummary,
+                                onOpenExerciseInLog = onOpenExerciseInLog,
                                 onFinishToday = onFinishToday,
                                 onOpenCycleEditor = { showCycleEditor = true },
                                 onOpenWeight = {
                                     progressSubTab = 1
-                                    scope.launch { pagerState.animateScrollToPage(3) }
+                                    scope.launch { pagerState.animateScrollToPage(2) }
                                 },
                                 onOpenDiet = {
                                     dietInitialTab = 0
@@ -271,29 +292,30 @@ fun RootScreen(
                                 },
                                 onOpenProgress = {
                                     progressSubTab = 0
-                                    scope.launch { pagerState.animateScrollToPage(3) }
+                                    scope.launch { pagerState.animateScrollToPage(2) }
                                 },
                                 onTapStepsCard = onTapHealthData,
                                 onTapSleepCard = { showManualSleepSheet = true },
                                 onEditWorkout = onEditWorkout,
+                                onAddWater = onAddWater,
+                                onCheckSupplementFromHome = onCheckSupplementFromHome,
+                                onDismissHomeUndo = onDismissHomeUndo,
+                                onSaveHomeLayout = onSaveHomeLayout,
+                                onSaveMood = onSaveMood,
+                                onSaveHabitLayout = onSaveHabitLayout,
+                                onRequestExtraHabitHcPermission = onRequestExtraHabitHcPermission,
                                 isHomeTabActive = pagerState.currentPage == 0,
                                 onOpenGlobe = { showGlobeOverlay = true },
                                 staticGlobeSpinDeg = staticGlobeSpinDeg
                             )
 
-                            1 -> RacesScreen(
+                            1 -> ExerciseLibScreen(
                                 state = state,
-                                onToggleFollow = onToggleFollowRace,
-                                onRefreshLive = onRefreshLive,
-                                enableLivePolling = enableLivePolling
+                                onOpenExercise = { info -> openExerciseDetail = info },
+                                staticFrameIndex = if (staticGlobeSpinDeg != null) 0 else null
                             )
 
-                            2 -> HotScreen(
-                                state = state,
-                                onRefresh = onRefreshDouyinRank
-                            )
-
-                            3 -> ProgressScreen(
+                            2 -> ProgressScreen(
                                 state = state,
                                 initialSubTab = progressSubTab,
                                 onEditWorkout = onEditWorkout,
@@ -302,7 +324,7 @@ fun RootScreen(
                                 onDeleteWeight = onDeleteWeight
                             )
 
-                            4 -> MeScreen(
+                            3 -> MeScreen(
                                 state = state,
                                 onUpdateNickname = onUpdateNickname,
                                 onEditWorkout = onEditWorkout,
