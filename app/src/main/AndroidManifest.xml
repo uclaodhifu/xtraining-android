@@ -81,6 +81,16 @@
                 android:value="Workout rest countdown timer notification" />
         </service>
 
+        <!-- 有氧计时前台服务 + 独立常驻通知（通知 ID 4102，与组间休息 4101 互不覆盖） -->
+        <service
+            android:name=".service.CardioTimerService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Cardio workout live timer notification" />
+        </service>
+
         <!-- 拍照临时文件共享（健身房全分辨率照片） -->
         <provider
             android:name="androidx.core.content.FileProvider"

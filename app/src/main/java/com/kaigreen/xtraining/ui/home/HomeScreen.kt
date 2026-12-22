@@ -73,6 +73,7 @@ fun HomeScreen(
     onSelectCycleDay: (Int) -> Unit,
     onToggleRest: () -> Unit,
     onStartOrContinue: () -> Unit,
+    onOpenStartPage: () -> Unit = onStartOrContinue,
     onOpenReadOnlySummary: (Workout) -> Unit = {},
     onOpenExerciseInLog: (String) -> Unit = {},
     onFinishToday: () -> Unit,
@@ -199,23 +200,16 @@ fun HomeScreen(
                 onQuickAdd = onStartOrContinue
             )
 
-            // 2. 四态渐变大 X 卡（高度严格 256dp 不变）
+            // 2. 四态渐变大 X 卡（高度严格 256dp 不变；部位与周期选择已迁至开始训练第二页）
             HeroPlanCard(
                 state = state,
                 phase = phase,
                 chosenParts = chosenParts,
-                trained = trained,
-                isRestOnly = isRestOnly,
-                isDone = isDone,
-                onTogglePart = onTogglePart,
-                onSelectCycleDay = onSelectCycleDay,
-                onToggleRest = onToggleRest,
                 onStartOrContinue = onStartOrContinue,
+                onOpenStartPage = onOpenStartPage,
                 onOpenSummary = {
                     todays.lastOrNull()?.let(onOpenReadOnlySummary) ?: onStartOrContinue()
-                },
-                onFinishToday = onFinishToday,
-                onOpenCycleEditor = onOpenCycleEditor
+                }
             )
 
             // 2.5 练到一半（仅当存在草稿时）：收起这周计划和今天还差，大卡下面紧跟「今天的动作」
@@ -430,22 +424,14 @@ private fun HeroPlanCard(
     state: UiState,
     phase: HomePhase,
     chosenParts: List<String>,
-    trained: Boolean,
-    isRestOnly: Boolean,
-    isDone: Boolean,
-    onTogglePart: (String) -> Unit,
-    onSelectCycleDay: (Int) -> Unit,
-    onToggleRest: () -> Unit,
     onStartOrContinue: () -> Unit,
-    onOpenSummary: () -> Unit,
-    onFinishToday: () -> Unit,
-    onOpenCycleEditor: () -> Unit
+    onOpenStartPage: () -> Unit,
+    onOpenSummary: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val isZh = LocalIsChinese.current
     val view = LocalView.current
     val todays = state.todaysWorkouts
-    val todaySets = todays.sumOf { it.setCount(state.settings.customPartMap) }
     val cycle = state.settings.cycle
     val curIdx = cycle.index(state.today)
     val todayPlanExs = if (cycle.on) cycle.plan(curIdx) else emptyList()
@@ -544,214 +530,133 @@ private fun HeroPlanCard(
     val heroProgress = if (phase == HomePhase.DURING) duringContent?.progress else null
 
     val cardShape = RoundedCornerShape(28.dp)
-    Column(
+    // 渐变大 X 卡：高度严格 256dp、X 图形、按钮大小、标题字号一个像素不变（部位与周期选择已在 PR 6 移至第二页）
+    Box(
         modifier = Modifier
             .fillMaxWidth()
+            .height(HomeHeroLogic.HERO_HEIGHT_DP.dp)
+            .testTag("hero_x_card")
             .clip(cardShape)
-            .background(cs.surfaceContainer)
+            .background(XtColors.HeroCardBg)
     ) {
-        // 上半区：渐变大 X 卡，高度严格 256dp、X 图形、按钮大小、标题字号一个像素不变
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(HomeHeroLogic.HERO_HEIGHT_DP.dp)
-                .testTag("hero_x_card")
-                .background(XtColors.HeroCardBg)
-        ) {
-            Canvas(modifier = Modifier.matchParentSize()) {
-                val w = size.width
-                val h = size.height
-                val barW = h * 0.25f
-                val cx = w * 0.77f
-                val dx = h * 0.42f
+        Canvas(modifier = Modifier.matchParentSize()) {
+            val w = size.width
+            val h = size.height
+            val barW = h * 0.25f
+            val cx = w * 0.77f
+            val dx = h * 0.42f
 
-                val slash1 = Path().apply {
-                    moveTo(cx - dx / 2f - barW / 2f, -6f)
-                    lineTo(cx - dx / 2f + barW / 2f, -6f)
-                    lineTo(cx + dx / 2f + barW / 2f, h + 6f)
-                    lineTo(cx + dx / 2f - barW / 2f, h + 6f)
-                    close()
-                }
-                val slash2 = Path().apply {
-                    moveTo(cx + dx / 2f - barW / 2f, -6f)
-                    lineTo(cx + dx / 2f + barW / 2f, -6f)
-                    lineTo(cx - dx / 2f + barW / 2f, h + 6f)
-                    lineTo(cx - dx / 2f - barW / 2f, h + 6f)
-                    close()
-                }
-                drawPath(slash1, brush = XtColors.HeroXGradient)
-                drawPath(slash2, brush = XtColors.HeroXGradient)
+            val slash1 = Path().apply {
+                moveTo(cx - dx / 2f - barW / 2f, -6f)
+                lineTo(cx - dx / 2f + barW / 2f, -6f)
+                lineTo(cx + dx / 2f + barW / 2f, h + 6f)
+                lineTo(cx + dx / 2f - barW / 2f, h + 6f)
+                close()
             }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = tagText,
-                        color = Color.White.copy(alpha = 0.72f),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = if (phase == HomePhase.BEFORE) {
-                            Modifier.clickable { onOpenCycleEditor() }
-                        } else Modifier
-                    )
-                    Text(
-                        text = titleText,
-                        color = Color.White,
-                        fontSize = 32.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (subtitleText.isNotEmpty()) {
-                        Text(
-                            text = subtitleText,
-                            color = Color.White.copy(alpha = 0.78f),
-                            fontSize = 14.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            style = TextStyle(fontFeatureSettings = "tnum")
-                        )
-                    }
-                    // 练到一半（有草稿）时展示细进度条
-                    if (heroProgress != null) {
-                        Spacer(Modifier.height(4.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(3.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.22f))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(heroProgress.coerceIn(0f, 1f))
-                                    .fillMaxHeight()
-                                    .clip(CircleShape)
-                                    .background(Color.White)
-                            )
-                        }
-                    }
-                }
-
-                val restGlass = (phase == HomePhase.REST || phase == HomePhase.AFTER)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .clip(CircleShape)
-                        .background(if (restGlass) Color.White.copy(alpha = 0.16f) else Color.White)
-                        .border(
-                            width = if (restGlass) 0.75.dp else 0.dp,
-                            color = Color.White.copy(alpha = 0.45f),
-                            shape = CircleShape
-                        )
-                        .clickable {
-                            Haptics.tap(view)
-                            if (phase == HomePhase.AFTER) onOpenSummary() else onStartOrContinue()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (phase == HomePhase.AFTER) {
-                            Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                        }
-                        Text(
-                            text = buttonText,
-                            color = if (restGlass) Color.White else Color(0xFF111114),
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
+            val slash2 = Path().apply {
+                moveTo(cx + dx / 2f - barW / 2f, -6f)
+                lineTo(cx + dx / 2f + barW / 2f, -6f)
+                lineTo(cx - dx / 2f + barW / 2f, h + 6f)
+                lineTo(cx - dx / 2f - barW / 2f, h + 6f)
+                close()
             }
+            drawPath(slash1, brush = XtColors.HeroXGradient)
+            drawPath(slash2, brush = XtColors.HeroXGradient)
         }
 
-        // 下半区：部位选择、周期选择保留到 PR 6 移至第二页，避免 PR 5 中间版本无法选部位
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .fillMaxSize()
+                .padding(20.dp),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            if (state.settings.cycle.on && state.settings.cycle.steps.isNotEmpty()) {
-                val c = state.settings.cycle
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    c.steps.forEachIndexed { idx, _ ->
-                        val active = idx == curIdx
-                        val eff = c.effectiveParts(idx, state.settings.customPartMap)
-                        val label = "${c.dayLabel(idx, isZh)} · ${Cycle.stepName(eff, isZh)}"
-                        PixelFilterChip(
-                            text = label,
-                            selected = active,
-                            onClick = { onSelectCycleDay(idx) }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = tagText,
+                    color = Color.White.copy(alpha = 0.72f),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (phase == HomePhase.BEFORE || phase == HomePhase.REST) {
+                        Modifier.clickable { onOpenStartPage() }
+                    } else Modifier
+                )
+                Text(
+                    text = titleText,
+                    color = Color.White,
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (subtitleText.isNotEmpty()) {
+                    Text(
+                        text = subtitleText,
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 14.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
+                }
+                // 练到一半（有草稿）时展示细进度条
+                if (heroProgress != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.22f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(heroProgress.coerceIn(0f, 1f))
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .background(Color.White)
                         )
                     }
                 }
             }
 
-            // 7 部位 FilterChip（选中时左侧出现 ✓）
-            Row(
+            val restGlass = (phase == HomePhase.REST || phase == HomePhase.AFTER)
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .height(52.dp)
+                    .clip(CircleShape)
+                    .background(if (restGlass) Color.White.copy(alpha = 0.16f) else Color.White)
+                    .border(
+                        width = if (restGlass) 0.75.dp else 0.dp,
+                        color = Color.White.copy(alpha = 0.45f),
+                        shape = CircleShape
+                    )
+                    .clickable {
+                        Haptics.tap(view)
+                        when (phase) {
+                            HomePhase.AFTER -> onOpenSummary()
+                            HomePhase.BEFORE, HomePhase.REST -> onOpenStartPage()
+                            HomePhase.DURING -> onStartOrContinue()
+                        }
+                    },
+                contentAlignment = Alignment.Center
             ) {
-                Parts.all.forEach { part ->
-                    PixelFilterChip(
-                        text = DataVocab.partLabel(part, isZh),
-                        selected = part in chosenParts,
-                        onClick = { onTogglePart(part) }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (phase == HomePhase.AFTER) {
+                        Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    }
+                    Text(
+                        text = buttonText,
+                        color = if (restGlass) Color.White else Color(0xFF111114),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
                     )
                 }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (trained && !isDone) {
-                    AccentCapsuleButton(
-                        text = if (isZh) "完成今天训练 · $todaySets 组" else "Finish · $todaySets sets",
-                        onClick = {
-                            Haptics.success(view)
-                            onFinishToday()
-                        },
-                        height = 42.dp,
-                        modifier = Modifier.weight(1f)
-                    )
-                } else {
-                    PixelTonalButton(
-                        text = if (isRestOnly) (if (isZh) "照常训练" else "Train") else (if (isZh) "今天休息" else "Rest Today"),
-                        onClick = {
-                            Haptics.tap(view)
-                            onToggleRest()
-                        },
-                        height = 42.dp,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                PixelOutlinedButton(
-                    text = if (state.settings.cycle.on) (if (isZh) "训练计划" else "Plan") else (if (isZh) "+ 计划" else "+ Plan"),
-                    onClick = onOpenCycleEditor,
-                    height = 42.dp,
-                    icon = Icons.Rounded.Loop
-                )
             }
         }
     }

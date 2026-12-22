@@ -341,6 +341,17 @@ class MainActivity : ComponentActivity() {
                     onToggleRest = viewModel::toggleTodayRest,
                     onFinishToday = { viewModel.setTodayDone(true) },
                     onOpenNewOrTodayLogSheet = { viewModel.openNewOrTodayWorkoutSheet() },
+                    onStartWorkoutFromPlan = viewModel::startWorkoutFromPlan,
+                    onStartCardioSession = { sport, mode, goalMin, interval ->
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        viewModel.startCardioSession(sport, mode, goalMin, interval)
+                    },
+                    onToggleCardioPause = viewModel::toggleCardioPause,
+                    onFinishCardioAndSave = viewModel::finishCardioAndSave,
+                    onDiscardCardioSession = viewModel::discardCardioSession,
+                    onManualSaveCardio = viewModel::logManualCardio,
                     onEditWorkout = viewModel::openExistingWorkoutSheet,
                     onDismissLogSheet = viewModel::dismissLogSheet,
                     onSaveAndCloseLogSheet = viewModel::saveAndCloseLogSheet,
@@ -400,11 +411,14 @@ class MainActivity : ComponentActivity() {
                     },
                     onDeleteMealEntry = viewModel::deleteMealEntry,
                     onSaveFood = viewModel::saveFoodItem,
+                    onDeleteFood = viewModel::deleteFoodItem,
                     onUpdateDietGoal = viewModel::updateDietGoal,
                     onLookupBarcode = viewModel::lookupBarcode,
                     onSaveSupplement = viewModel::saveSupplement,
                     onDeleteSupplement = viewModel::deleteSupplement,
                     onToggleSupplement = viewModel::toggleSupplementTaken,
+                    onDismissDietUndo = viewModel::dismissDietUndo,
+                    onDismissProgressUndo = viewModel::dismissProgressUndo,
                     onToggleFollowRace = viewModel::toggleFollowRace,
                     onRefreshLive = viewModel::refreshLiveStatus,
                     onRefreshDouyinRank = viewModel::refreshDouyinRank,

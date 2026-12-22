@@ -14,12 +14,16 @@ import androidx.compose.ui.unit.dp
 import com.kaigreen.xtraining.data.AppSkin
 import com.kaigreen.xtraining.data.AppearanceMode
 import com.kaigreen.xtraining.data.BarcodeLookupResult
+import com.kaigreen.xtraining.data.CardioIntervalConfig
+import com.kaigreen.xtraining.data.CardioMode
+import com.kaigreen.xtraining.data.CardioSportKind
 import com.kaigreen.xtraining.data.HabitKind
 import com.kaigreen.xtraining.data.HealthConnectionState
 import com.kaigreen.xtraining.data.MoodEntry
 import com.kaigreen.xtraining.data.RestVoiceMode
 import com.kaigreen.xtraining.data.globe.PreciseLocationResult
 import com.kaigreen.xtraining.model.*
+import com.kaigreen.xtraining.ui.cardio.CardioSessionScreen
 import com.kaigreen.xtraining.ui.diet.DietScreen
 import com.kaigreen.xtraining.ui.exlib.ExerciseDetailOverlay
 import com.kaigreen.xtraining.ui.exlib.ExerciseLibScreen
@@ -32,6 +36,7 @@ import com.kaigreen.xtraining.ui.log.WorkoutSummaryOverlay
 import com.kaigreen.xtraining.ui.me.CycleEditorModal
 import com.kaigreen.xtraining.ui.me.MeScreen
 import com.kaigreen.xtraining.ui.progress.ProgressScreen
+import com.kaigreen.xtraining.ui.start.StartTrainingScreen
 import com.kaigreen.xtraining.ui.theme.*
 import kotlinx.coroutines.launch
 
@@ -53,6 +58,12 @@ fun RootScreen(
     onToggleRest: () -> Unit,
     onFinishToday: () -> Unit,
     onOpenNewOrTodayLogSheet: () -> Unit,
+    onStartWorkoutFromPlan: (List<String>, List<Exercise>) -> Unit = { _, _ -> onOpenNewOrTodayLogSheet() },
+    onStartCardioSession: (CardioSportKind, CardioMode, Int, CardioIntervalConfig) -> Unit = { _, _, _, _ -> },
+    onToggleCardioPause: () -> Unit = {},
+    onFinishCardioAndSave: (CardioSportKind, Int, String) -> Unit = { _, _, _ -> },
+    onDiscardCardioSession: () -> Unit = {},
+    onManualSaveCardio: (CardioSportKind, Int) -> Unit = { _, _ -> },
     onEditWorkout: (Workout) -> Unit,
     onDismissLogSheet: () -> Unit,
     onSaveAndCloseLogSheet: () -> Unit,
@@ -95,11 +106,14 @@ fun RootScreen(
     onAddMealEntry: (String, Nutrition, Double, DietMeal, String?, String, String?) -> Unit,
     onDeleteMealEntry: (String) -> Unit,
     onSaveFood: (FoodItem) -> Unit,
+    onDeleteFood: (String) -> Unit = {},
     onUpdateDietGoal: (DietGoal) -> Unit,
     onLookupBarcode: suspend (String, Boolean) -> BarcodeLookupResult,
     onSaveSupplement: (Supplement) -> Unit,
     onDeleteSupplement: (String) -> Unit,
     onToggleSupplement: (Supplement) -> Unit,
+    onDismissDietUndo: () -> Unit = {},
+    onDismissProgressUndo: () -> Unit = {},
     onToggleFollowRace: (String) -> Unit,
     onRefreshLive: () -> Unit,
     onRefreshDouyinRank: (Boolean) -> Unit,
@@ -155,6 +169,8 @@ fun RootScreen(
 
     var showDietOverlay by remember { mutableStateOf(false) }
     var showGlobeOverlay by remember { mutableStateOf(false) }
+    var showStartOverlay by remember { mutableStateOf(false) }
+    var showCardioOverlay by remember { mutableStateOf(false) }
     var openGymPageId by remember { mutableStateOf<String?>(null) }
     var openExerciseDetail by remember { mutableStateOf<ExerciseInfo?>(null) }
     var showLifterPicker by remember { mutableStateOf(false) }
@@ -206,6 +222,35 @@ fun RootScreen(
                 )
             }
 
+            showCardioOverlay -> {
+                CardioSessionScreen(
+                    sessionState = state.cardioSession,
+                    lastUsedSport = state.lastCardioSport,
+                    onStartSession = onStartCardioSession,
+                    onTogglePause = onToggleCardioPause,
+                    onFinishAndSave = onFinishCardioAndSave,
+                    onDiscardSession = onDiscardCardioSession,
+                    onManualSaveCardio = onManualSaveCardio,
+                    onBack = { showCardioOverlay = false }
+                )
+            }
+
+            showStartOverlay -> {
+                StartTrainingScreen(
+                    state = state,
+                    initialParts = chosenParts,
+                    onStartWorkout = { parts, exercises ->
+                        showStartOverlay = false
+                        onStartWorkoutFromPlan(parts, exercises)
+                    },
+                    onOpenCardio = { showCardioOverlay = true },
+                    onToggleRest = onToggleRest,
+                    onOpenCycleEditor = { showCycleEditor = true },
+                    onInspectExercise = { info -> openExerciseDetail = info },
+                    onBack = { showStartOverlay = false }
+                )
+            }
+
             openGymPageId != null -> {
                 GymPageScreen(
                     gymId = openGymPageId!!,
@@ -252,11 +297,13 @@ fun RootScreen(
                     onAddMealEntry = onAddMealEntry,
                     onDeleteMealEntry = onDeleteMealEntry,
                     onSaveFood = onSaveFood,
+                    onDeleteFood = onDeleteFood,
                     onUpdateGoal = onUpdateDietGoal,
                     onLookupBarcode = onLookupBarcode,
                     onSaveSupplement = onSaveSupplement,
                     onDeleteSupplement = onDeleteSupplement,
-                    onToggleSupplement = onToggleSupplement
+                    onToggleSupplement = onToggleSupplement,
+                    onDismissDietUndo = onDismissDietUndo
                 )
             }
 
@@ -273,7 +320,20 @@ fun RootScreen(
                                 onTogglePart = onTogglePart,
                                 onSelectCycleDay = onSelectCycleDay,
                                 onToggleRest = onToggleRest,
-                                onStartOrContinue = onOpenNewOrTodayLogSheet,
+                                onStartOrContinue = {
+                                    if (state.cardioSession.active && !state.hasDraft) {
+                                        showCardioOverlay = true
+                                    } else {
+                                        onOpenNewOrTodayLogSheet()
+                                    }
+                                },
+                                onOpenStartPage = {
+                                    if (state.cardioSession.active && !state.hasDraft) {
+                                        showCardioOverlay = true
+                                    } else {
+                                        showStartOverlay = true
+                                    }
+                                },
                                 onOpenReadOnlySummary = onOpenReadOnlySummary,
                                 onOpenExerciseInLog = onOpenExerciseInLog,
                                 onFinishToday = onFinishToday,
@@ -321,7 +381,8 @@ fun RootScreen(
                                 onEditWorkout = onEditWorkout,
                                 onSetExerciseTarget = onSetExerciseTarget,
                                 onLogWeightKg = onLogWeightKg,
-                                onDeleteWeight = onDeleteWeight
+                                onDeleteWeight = onDeleteWeight,
+                                onDismissProgressUndo = onDismissProgressUndo
                             )
 
                             3 -> MeScreen(
