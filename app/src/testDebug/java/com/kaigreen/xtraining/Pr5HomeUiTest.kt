@@ -209,18 +209,18 @@ class Pr5HomeUiTest {
             }
         }
         composeRule.waitForIdle()
-        // 4 格底栏：首页 / 动作库 / 进步 / 我（不再有赛事与热门）
-        composeRule.onNodeWithText("首页").assertExists()
-        composeRule.onNodeWithText("动作库").assertExists()
-        composeRule.onNodeWithText("进步").assertExists()
-        composeRule.onNodeWithText("我").assertExists()
+        // 4 格底栏：首页 / 动作库 / 进步 / 我（不再有赛事与热门）；且已钳制落地到「我」页（标题+底栏共 2 处「我」）
+        composeRule.onAllNodesWithText("首页").onFirst().assertExists()
+        composeRule.onAllNodesWithText("动作库").onFirst().assertExists()
+        composeRule.onAllNodesWithText("进步").onFirst().assertExists()
+        composeRule.onAllNodesWithText("我").assertCountEquals(2)
         composeRule.onAllNodesWithText("赛事").assertCountEquals(0)
         composeRule.onAllNodesWithText("热门").assertCountEquals(0)
 
         // 点击「首页」再点「进步」不崩溃
-        composeRule.onNodeWithText("首页").performClick()
+        composeRule.onAllNodesWithText("首页").onLast().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("进步").performClick()
+        composeRule.onAllNodesWithText("进步").onLast().performClick()
         composeRule.waitForIdle()
     }
 
