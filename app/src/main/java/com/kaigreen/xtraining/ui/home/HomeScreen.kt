@@ -28,6 +28,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kaigreen.xtraining.data.HealthConnectionState
 import com.kaigreen.xtraining.data.OverloadEngine
+import com.kaigreen.xtraining.data.ProgressColors
+import com.kaigreen.xtraining.data.ProgressJudge
 import com.kaigreen.xtraining.data.SleepNight
 import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.ui.UiState
@@ -92,7 +94,7 @@ fun HomeScreen(
     val todays = state.todaysWorkouts
     val trained = todays.isNotEmpty()
     val isRest = state.today in state.settings.restDays ||
-        (state.settings.cycle.isRestDay(state.today) && state.pickedParts == null)
+        (state.settings.cycle.isRestDay(state.today, state.settings.customPartMap) && state.pickedParts == null)
     val isDone = state.today in state.settings.doneDays && trained
     val isRestOnly = isRest && !trained && state.pickedParts == null && !state.hasDraft
 
@@ -264,14 +266,14 @@ private fun HeroPlanCard(
         }
         state.settings.cycle.on -> {
             val c = state.settings.cycle
-            val idx = c.index(state.today) + 1
-            val total = c.steps.size
-            val step = c.stepFor(state.today)
+            val curIdx = c.index(state.today)
+            val step = c.effectiveParts(curIdx, state.settings.customPartMap)
+            val dayLbl = c.dayLabel(curIdx, isZh)
             if (step.isEmpty()) {
-                if (isZh) "周期第 $idx/$total 天 · 按计划今天休息" else "Cycle day $idx/$total · Rest day"
+                if (isZh) "$dayLbl · 按计划今天休息" else "$dayLbl · Rest day"
             } else {
                 val nm = Cycle.stepName(step, isZh)
-                if (isZh) "周期第 $idx/$total 天 · $nm" else "Cycle day $idx/$total · $nm"
+                "$dayLbl · $nm"
             }
         }
         state.workouts.isEmpty() -> if (isZh) "还没有记录，先从一个部位开始吧" else "No logs yet. Pick a muscle group to start"
@@ -438,10 +440,10 @@ private fun HeroPlanCard(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    c.steps.forEachIndexed { idx, step ->
+                    c.steps.forEachIndexed { idx, _ ->
                         val active = idx == curIdx
-                        val label = if (isZh) "第${idx + 1}天 · ${Cycle.stepName(step, true)}"
-                        else "D${idx + 1} · ${Cycle.stepName(step, false)}"
+                        val eff = c.effectiveParts(idx, state.settings.customPartMap)
+                        val label = "${c.dayLabel(idx, isZh)} · ${Cycle.stepName(eff, isZh)}"
                         PixelFilterChip(
                             text = label,
                             selected = active,
@@ -562,9 +564,9 @@ private fun TodayTrainingSection(
                 if (idx > 0) GlassDivider(modifier = Modifier.padding(vertical = 12.dp))
                 val isCardio = ex.isCardio(state.settings.customPartMap)
                 val inLb = state.isLbFor(ex.name)
-                val delta = if (isCardio) null else DeltaCalc.exerciseDelta(
-                    todaySets = ex.sets,
-                    prevSets = state.previousSets(ex.name, state.today),
+                val delta = if (isCardio) null else ProgressJudge.deltaDisplay(
+                    today = ex.sets,
+                    previous = state.previousSets(ex.name, state.today),
                     allTimeBestBeforeToday = state.allTimeBestBefore(ex.name, state.today),
                     inLb = inLb,
                     isChinese = isZh
@@ -597,7 +599,7 @@ private fun TodayTrainingSection(
                         Spacer(Modifier.width(10.dp))
                         Text(
                             text = delta.first,
-                            color = if (delta.second == Trend.UP) p.trendUp else p.trendDown,
+                            color = ProgressColors.verdictColor(delta.second, p.isDark, cs.onSurfaceVariant),
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             style = TextStyle(fontFeatureSettings = "tnum")

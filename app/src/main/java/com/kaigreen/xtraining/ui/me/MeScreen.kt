@@ -1271,24 +1271,100 @@ private fun SettingNavRow(title: String, value: String, onClick: () -> Unit) {
     }
 }
 
+data class CycleDayDraft(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val parts: List<String> = emptyList(),
+    val plan: List<PrepEx> = emptyList()
+)
+
+/**
+ * 训练计划编辑页纯函数（1:1 对齐 iOS CycleEditor.fit / build）：
+ * - 按星期固定 7 天（下标 0 = 周一），按循环可变天数
+ * - 补齐或截断模板数组，保证与 steps 长度完全对齐
+ */
+object CycleEditorLogic {
+    fun fit(days: List<CycleDayDraft>, n: Int): List<CycleDayDraft> {
+        val out = days.take(n).map { it.copy() }.toMutableList()
+        while (out.size < n) out.add(CycleDayDraft())
+        return out
+    }
+
+    fun fromCycle(cycle: Cycle): Pair<List<CycleDayDraft>, List<CycleDayDraft>> {
+        val days = cycle.steps.indices.map { i ->
+            CycleDayDraft(parts = cycle.steps[i], plan = cycle.plan(i))
+        }
+        val weekDays = fit(days, 7)
+        val loopDays = if (cycle.isWeekly) fit(days, 7) else days.ifEmpty { listOf(CycleDayDraft()) }
+        return weekDays to loopDays
+    }
+
+    fun build(
+        base: Cycle,
+        enabled: Boolean,
+        weekly: Boolean,
+        days: List<CycleDayDraft>,
+        todayIndex: Int,
+        today: String = Day.today
+    ): Cycle {
+        val ds = if (weekly) fit(days, 7) else days.ifEmpty { listOf(CycleDayDraft()) }
+        val steps = ds.map { it.parts }
+        val plans = ds.map { d -> d.plan.filter { it.name.trim().isNotEmpty() } }
+        val safeToday = todayIndex.coerceIn(0, (ds.size - 1).coerceAtLeast(0))
+        return base.copy(
+            on = enabled,
+            steps = steps,
+            plans = plans,
+            weekly = if (weekly) true else null,
+            start = if (weekly) today else Cycle.startFor(safeToday, today)
+        ).normalizePlans()
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CycleEditorModal(
     cycle: Cycle,
+    customPartMap: Map<String, String> = emptyMap(),
     onDismiss: () -> Unit,
     onSave: (Cycle) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val isZh = LocalIsChinese.current
     val view = LocalView.current
+
+    val initialPair = remember(cycle) { CycleEditorLogic.fromCycle(cycle) }
     var enabled by remember { mutableStateOf(cycle.on) }
-    var steps by remember { mutableStateOf(cycle.steps.ifEmpty { Cycle.defaultSteps }) }
-    var todayIdx by remember { mutableIntStateOf(cycle.index().coerceIn(0, (steps.size - 1).coerceAtLeast(0))) }
+    var weekly by remember { mutableStateOf(cycle.isWeekly) }
+    // 两边状态独立保留，在「按星期 / 按循环」间来回切换时不丢另一边填好的内容
+    var weekDays by remember { mutableStateOf(initialPair.first) }
+    var loopDays by remember { mutableStateOf(initialPair.second) }
+    var todayIdx by remember {
+        mutableIntStateOf(
+            if (cycle.start.isBlank()) 0
+            else cycle.index().coerceIn(0, (initialPair.second.size - 1).coerceAtLeast(0))
+        )
+    }
+    var expandedDayId by remember { mutableStateOf<String?>(null) }
+    var addingExerciseForDayId by remember { mutableStateOf<String?>(null) }
+
+    val currentDays = if (weekly) weekDays else loopDays
+    val todayWeekday = remember { Cycle.weekdayIndex(Day.today) }
+
+    fun updateCurrentDays(transform: (List<CycleDayDraft>) -> List<CycleDayDraft>) {
+        if (weekly) {
+            weekDays = transform(weekDays)
+        } else {
+            val next = transform(loopDays)
+            loopDays = next
+            todayIdx = todayIdx.coerceIn(0, (next.size - 1).coerceAtLeast(0))
+        }
+    }
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = cs.surfaceContainerLow) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .fillMaxHeight(0.9f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 28.dp),
@@ -1299,11 +1375,26 @@ fun CycleEditorModal(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(if (isZh) "分化周期设置" else "Training Cycle", color = cs.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = if (isZh) "训练计划" else "Training Plan",
+                    color = cs.onSurface,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold
+                )
                 Switch(checked = enabled, onCheckedChange = { enabled = it })
             }
 
-            Text(if (isZh) "快捷模板" else "Templates", color = cs.onSurfaceVariant, fontSize = 13.sp)
+            // 顶部切换：按星期 / 按循环（切换不丢另一边已填内容）
+            PixelSegmentedRow(
+                options = if (isZh) listOf("按星期", "按循环") else listOf("Weekly", "Rotation"),
+                selectedIndex = if (weekly) 0 else 1,
+                onSelect = { idx ->
+                    Haptics.tap(view)
+                    weekly = (idx == 0)
+                }
+            )
+
+            Text(if (isZh) "快速套用" else "Quick Start", color = cs.onSurfaceVariant, fontSize = 13.sp)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1317,56 +1408,100 @@ fun CycleEditorModal(
                         onClick = {
                             Haptics.tap(view)
                             enabled = true
-                            steps = preset.steps
-                            todayIdx = 0
+                            val built = preset.steps.map { CycleDayDraft(parts = it) }
+                            if (weekly) {
+                                weekDays = CycleEditorLogic.fit(built, 7)
+                            } else {
+                                loopDays = built
+                                todayIdx = 0
+                            }
                         }
                     )
                 }
             }
 
-            steps.forEachIndexed { idx, dayParts ->
-                val isTodayStep = idx == todayIdx
+            currentDays.forEachIndexed { idx, day ->
+                val isTodayStep = if (weekly) idx == todayWeekday else idx == todayIdx
+                val dayTitle = if (weekly) Cycle.weekdayName(idx, isZh)
+                else if (isZh) "第 ${idx + 1} 天" else "Day ${idx + 1}"
+                val effParts = remember(day.parts, day.plan, customPartMap) {
+                    val seen = linkedSetOf<String>()
+                    day.parts.forEach { seen.add(it) }
+                    day.plan.forEach { ex -> Parts.of(ex.name, customPartMap)?.let { seen.add(it) } }
+                    Parts.all.filter { it in seen }
+                }
+                val isExpanded = expandedDayId == day.id
+                val totalSets = day.plan.filter { !it.isCardio(customPartMap) }.sumOf { it.setRows(customPartMap).size }
+
                 GlassCard(
                     cornerRadius = 20.dp,
                     padding = 12.dp,
                     surfaceColor = if (isTodayStep) cs.primaryContainer.copy(alpha = 0.55f) else cs.surfaceContainer
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { expandedDayId = if (isExpanded) null else day.id },
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = (if (isZh) "第 ${idx + 1} 天 · " else "Day ${idx + 1} · ") + Cycle.stepName(dayParts, isZh),
-                            color = if (isTodayStep) cs.primary else cs.onSurface,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (isTodayStep) (if (isZh) "今天" else "Today") else (if (isZh) "设为今天" else "Set Today"),
-                                color = cs.primary,
-                                fontSize = 12.sp,
+                                text = "$dayTitle · ${Cycle.stepName(effParts, isZh)}",
+                                color = if (isTodayStep) cs.primary else cs.onSurface,
+                                fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.clickable {
-                                    Haptics.tap(view)
-                                    todayIdx = idx
-                                }
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            if (steps.size > 1) {
-                                Icon(
-                                    Icons.Rounded.Close,
-                                    contentDescription = null,
-                                    tint = cs.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp).clickable {
-                                        val next = steps.filterIndexed { i, _ -> i != idx }
-                                        steps = next
-                                        todayIdx = todayIdx.coerceAtMost(next.lastIndex)
-                                    }
+                            if (day.plan.isNotEmpty()) {
+                                Text(
+                                    text = if (isZh) "${day.plan.size} 个动作 · $totalSets 组"
+                                    else "${day.plan.size} exercises · $totalSets sets",
+                                    color = cs.onSurfaceVariant,
+                                    fontSize = 12.sp
                                 )
                             }
                         }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (!weekly) {
+                                Text(
+                                    text = if (isTodayStep) (if (isZh) "今天" else "Today") else (if (isZh) "设为今天" else "Set Today"),
+                                    color = cs.primary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.clickable {
+                                        Haptics.tap(view)
+                                        todayIdx = idx
+                                    }
+                                )
+                            } else if (isTodayStep) {
+                                Text(
+                                    text = if (isZh) "今天" else "Today",
+                                    color = cs.primary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            if (!weekly && currentDays.size > 1) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = if (isZh) "删除这一天" else "Delete Day",
+                                    tint = cs.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp).clickable {
+                                        updateCurrentDays { list -> list.filterNot { it.id == day.id } }
+                                    }
+                                )
+                            }
+                            Icon(
+                                imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
+
                     Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier
@@ -1377,39 +1512,321 @@ fun CycleEditorModal(
                         Parts.all.forEach { part ->
                             PixelFilterChip(
                                 text = DataVocab.partLabel(part, isZh),
-                                selected = part in dayParts,
+                                selected = part in day.parts,
                                 onClick = {
-                                    val updated = dayParts.toMutableList()
-                                    if (part in updated) updated.remove(part) else updated.add(part)
-                                    steps = steps.toMutableList().also { it[idx] = Parts.sortParts(updated) }
+                                    updateCurrentDays { list ->
+                                        list.map { item ->
+                                            if (item.id != day.id) item
+                                            else {
+                                                val updated = item.parts.toMutableList()
+                                                if (part in updated) updated.remove(part) else updated.add(part)
+                                                item.copy(parts = Parts.sortParts(updated))
+                                            }
+                                        }
+                                    }
                                 }
                             )
                         }
+                    }
+
+                    // 每天的动作模板（展开后可添加、改组数/目标次数、调顺序、删除）
+                    if (isExpanded || day.plan.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        GlassDivider()
+                        Spacer(Modifier.height(8.dp))
+                        day.plan.forEachIndexed { exIdx, ex ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = DataVocab.exerciseDisplayName(ex.name, isZh),
+                                        color = cs.onSurface,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (!isExpanded) {
+                                        Text(
+                                            text = Cycle.planDetail(ex, isZh, customPartMap),
+                                            color = cs.onSurfaceVariant,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                }
+
+                                if (isExpanded) {
+                                    // 组数调整 (- / count / +)
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = DeltaCalc.MINUS,
+                                            color = cs.primary,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(cs.surfaceContainerHigh)
+                                                .clickable {
+                                                    val nextSets = (ex.sets - 1).coerceAtLeast(1)
+                                                    updateCurrentDays { list ->
+                                                        list.map { d ->
+                                                            if (d.id != day.id) d
+                                                            else d.copy(plan = d.plan.mapIndexed { i, pEx ->
+                                                                if (i == exIdx) pEx.copy(sets = nextSets, rows = null) else pEx
+                                                            })
+                                                        }
+                                                    }
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                        Text(
+                                            text = if (isZh) "${ex.sets}组" else "${ex.sets}s",
+                                            color = cs.onSurface,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            style = TextStyle(fontFeatureSettings = "tnum")
+                                        )
+                                        Text(
+                                            text = "+",
+                                            color = cs.primary,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(cs.surfaceContainerHigh)
+                                                .clickable {
+                                                    val nextSets = (ex.sets + 1).coerceAtMost(20)
+                                                    updateCurrentDays { list ->
+                                                        list.map { d ->
+                                                            if (d.id != day.id) d
+                                                            else d.copy(plan = d.plan.mapIndexed { i, pEx ->
+                                                                if (i == exIdx) pEx.copy(sets = nextSets, rows = null) else pEx
+                                                            })
+                                                        }
+                                                    }
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+
+                                    // 目标次数输入框（如 6-8 / 8-12）
+                                    OutlinedTextField(
+                                        value = ex.reps,
+                                        onValueChange = { txt ->
+                                            val clean = txt.take(8)
+                                            updateCurrentDays { list ->
+                                                list.map { d ->
+                                                    if (d.id != day.id) d
+                                                    else d.copy(plan = d.plan.mapIndexed { i, pEx ->
+                                                        if (i == exIdx) pEx.copy(reps = clean) else pEx
+                                                    })
+                                                }
+                                            }
+                                        },
+                                        singleLine = true,
+                                        textStyle = TextStyle(fontSize = 12.sp, color = cs.onSurface),
+                                        modifier = Modifier.width(68.dp).height(44.dp)
+                                    )
+
+                                    // 上移 / 下移 / 删除
+                                    if (exIdx > 0) {
+                                        Icon(
+                                            Icons.Rounded.KeyboardArrowUp,
+                                            contentDescription = if (isZh) "上移" else "Move Up",
+                                            tint = cs.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp).clickable {
+                                                updateCurrentDays { list ->
+                                                    list.map { d ->
+                                                        if (d.id != day.id) d
+                                                        else d.copy(plan = d.plan.moveItem(exIdx, exIdx - 1))
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
+                                    if (exIdx < day.plan.lastIndex) {
+                                        Icon(
+                                            Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = if (isZh) "下移" else "Move Down",
+                                            tint = cs.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp).clickable {
+                                                updateCurrentDays { list ->
+                                                    list.map { d ->
+                                                        if (d.id != day.id) d
+                                                        else d.copy(plan = d.plan.moveItem(exIdx, exIdx + 1))
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
+                                    Icon(
+                                        Icons.Rounded.DeleteOutline,
+                                        contentDescription = if (isZh) "删除动作" else "Delete Exercise",
+                                        tint = cs.error,
+                                        modifier = Modifier.size(18.dp).clickable {
+                                            updateCurrentDays { list ->
+                                                list.map { d ->
+                                                    if (d.id != day.id) d
+                                                    else d.copy(plan = d.plan.filterIndexed { i, _ -> i != exIdx })
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        TextButton(
+                            onClick = {
+                                Haptics.tap(view)
+                                expandedDayId = day.id
+                                addingExerciseForDayId = day.id
+                            }
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (isZh) "添加动作模板" else "Add Exercise", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = if (isZh) "点开可配动作模板和目标次数" else "Tap to add exercises & target reps",
+                            color = cs.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            modifier = Modifier.clickable { expandedDayId = day.id }
+                        )
                     }
                 }
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PixelTonalButton(
-                    text = if (isZh) "+ 加一天" else "+ Add Day",
-                    height = 46.dp,
-                    onClick = {
-                        Haptics.tap(view)
-                        steps = steps + listOf(emptyList())
-                    },
-                    modifier = Modifier.weight(1f)
-                )
+                if (!weekly) {
+                    PixelTonalButton(
+                        text = if (isZh) "+ 加一天" else "+ Add Day",
+                        height = 46.dp,
+                        onClick = {
+                            Haptics.tap(view)
+                            updateCurrentDays { it + CycleDayDraft() }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
                 AccentCapsuleButton(
-                    text = if (isZh) "保存周期" else "Save Cycle",
+                    text = if (isZh) "保存计划" else "Save Plan",
                     height = 46.dp,
                     onClick = {
                         Haptics.success(view)
-                        onSave(Cycle(on = enabled, steps = steps, start = Cycle.startFor(todayIdx)))
+                        val saved = CycleEditorLogic.build(
+                            base = cycle,
+                            enabled = enabled,
+                            weekly = weekly,
+                            days = currentDays,
+                            todayIndex = todayIdx
+                        )
+                        onSave(saved)
                         onDismiss()
                     },
                     modifier = Modifier.weight(1f)
                 )
             }
         }
+    }
+
+    // 为某天添加动作模板弹窗
+    addingExerciseForDayId?.let { targetDayId ->
+        val day = currentDays.firstOrNull { it.id == targetDayId }
+        var exName by remember { mutableStateOf("") }
+        var setsCount by remember { mutableStateOf("4") }
+        var repsText by remember { mutableStateOf("8-12") }
+        val suggestedNames = remember(day?.parts) {
+            val ps = day?.parts.orEmpty()
+            if (ps.isEmpty()) Parts.library.values.flatten().take(12)
+            else ps.flatMap { Parts.library[it].orEmpty() }.distinct()
+        }
+
+        AlertDialog(
+            onDismissRequest = { addingExerciseForDayId = null },
+            title = { Text(if (isZh) "添加动作" else "Add Exercise") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = exName,
+                        onValueChange = { exName = it.take(30) },
+                        singleLine = true,
+                        label = { Text(if (isZh) "动作名称" else "Exercise Name") },
+                        placeholder = { Text(if (isZh) "例如：卧推 / 深蹲" else "e.g. Bench Press") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (suggestedNames.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            suggestedNames.forEach { sName ->
+                                PixelFilterChip(
+                                    text = DataVocab.exerciseDisplayName(sName, isZh),
+                                    selected = exName == sName,
+                                    onClick = {
+                                        exName = sName
+                                        repsText = com.kaigreen.xtraining.data.ProgressJudge.defaultRange(sName).text
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = setsCount,
+                            onValueChange = { setsCount = it.filter { c -> c.isDigit() }.take(2) },
+                            singleLine = true,
+                            label = { Text(if (isZh) "组数" else "Sets") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = repsText,
+                            onValueChange = { repsText = it.take(8) },
+                            singleLine = true,
+                            label = { Text(if (isZh) "目标次数" else "Target Reps") },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                val trimmed = exName.trim()
+                Button(
+                    enabled = trimmed.isNotEmpty(),
+                    onClick = {
+                        val newEx = PrepEx(
+                            name = trimmed,
+                            sets = (setsCount.toIntOrNull() ?: 4).coerceIn(1, 20),
+                            reps = repsText.trim().ifEmpty { "8-12" }
+                        )
+                        updateCurrentDays { list ->
+                            list.map { d ->
+                                if (d.id != targetDayId) d
+                                else {
+                                    val nextPlan = d.plan + newEx
+                                    val nextParts = if (d.parts.isEmpty()) {
+                                        Parts.of(trimmed, customPartMap)?.takeIf { it != "有氧" }?.let { listOf(it) } ?: d.parts
+                                    } else d.parts
+                                    d.copy(parts = nextParts, plan = nextPlan)
+                                }
+                            }
+                        }
+                        addingExerciseForDayId = null
+                    }
+                ) { Text(if (isZh) "添加" else "Add") }
+            },
+            dismissButton = {
+                TextButton(onClick = { addingExerciseForDayId = null }) { Text(if (isZh) "取消" else "Cancel") }
+            }
+        )
     }
 }

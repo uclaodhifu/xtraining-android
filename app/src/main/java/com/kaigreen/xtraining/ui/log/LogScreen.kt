@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.kaigreen.xtraining.data.ProgressJudge
 import com.kaigreen.xtraining.data.globe.PreciseLocationResult
 import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.service.RestTimerState
@@ -1053,10 +1054,10 @@ private fun ExerciseLogCard(
             }
         } else {
             exercise.sets.forEachIndexed { si, set ->
-                val prevSet = prevSets?.getOrNull(si)
+                val prevSet = ProgressJudge.alignedPrevious(si, exercise.sets, prevSets)
                 val delta = DeltaCalc.setDelta(set, prevSet, inLb, isZh)
                 val curWeight = set.weight
-                val isPR = curWeight > 0.0 && set.r.trim().isNotEmpty() && allBest != null && curWeight > allBest + 0.001
+                val isPR = set.normalizedTag == null && curWeight > 0.0 && set.r.trim().isNotEmpty() && allBest != null && curWeight > allBest + 0.001
                 val showPR = isPR && prevSet != null
                 val isUpRow = showPR || (delta?.second == Trend.UP)
                 val isDownRow = !isUpRow && (delta?.second == Trend.DOWN)

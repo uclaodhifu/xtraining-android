@@ -124,7 +124,7 @@ data class UiState(
             .filter { it.id != skipWorkoutId && it.date < beforeDay }
             .flatMap { it.exercises }
             .filter { it.name == exerciseName }
-            .map { it.best }
+            .mapNotNull { ProgressJudge.best(it.sets)?.weight }
             .filter { it > 0.0 }
             .maxOrNull()
     }
@@ -137,7 +137,7 @@ data class UiState(
         for (w in workouts.sortedBy { it.date }) {
             for (ex in w.exercises) {
                 if (ex.isCardio(settings.customPartMap) || ex.name.isBlank()) continue
-                val b = ex.best
+                val b = ProgressJudge.best(ex.sets)?.weight ?: 0.0
                 if (b <= 0.0) continue
                 val old = bestByEx[ex.name]
                 if (old == null || b > old.first + 0.001) {
@@ -444,8 +444,9 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun resolvedChosenParts(st: UiState): List<String> {
         st.pickedParts?.let { return it }
-        if (st.settings.cycle.on && st.settings.cycle.start.isNotBlank()) {
-            return st.settings.cycle.stepFor(st.today)
+        val cy = st.settings.cycle
+        if (cy.on && (cy.isWeekly || cy.start.isNotBlank())) {
+            return cy.effectiveParts(cy.index(st.today), st.settings.customPartMap)
         }
         val todayParts = st.todaysWorkouts.flatMap { it.parts }
         return if (todayParts.isNotEmpty()) Parts.sortParts(todayParts) else emptyList()
@@ -511,13 +512,7 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun seedAutoRestFired(w: Workout, customPartMap: Map<String, String>) {
         autoRestFired.clear()
-        w.exercises.forEach { ex ->
-            if (!ex.isCardio(customPartMap)) {
-                ex.sets.forEach { s ->
-                    if (s.r.trim().isNotEmpty()) autoRestFired.add(s.localId)
-                }
-            }
-        }
+        autoRestFired.addAll(AutoRest.initialFired(w, customPartMap))
     }
 
     fun updateDraft(transform: (Workout) -> Workout) {
@@ -680,9 +675,7 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
     fun triggerAutoRestIfEligible(exercise: Exercise, setIndex: Int, set: SetRow) {
         val st = uiState.value
         val isCardio = exercise.isCardio(st.settings.customPartMap)
-        if (!st.settings.autoRest || isCardio) return
-        if (set.r.trim().isEmpty()) return
-        if (set.localId in autoRestFired) return
+        if (!AutoRest.shouldStart(st.settings.autoRest, set, isCardio, autoRestFired)) return
 
         autoRestFired.add(set.localId)
         startRest(st.settings.restPresetSec, exercise.name)

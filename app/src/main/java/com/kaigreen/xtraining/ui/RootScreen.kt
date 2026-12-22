@@ -401,10 +401,11 @@ fun RootScreen(
         )
     }
 
-    // 分化周期设置面板
+    // 分化周期 / 训练计划设置面板
     if (showCycleEditor) {
         CycleEditorModal(
             cycle = state.settings.cycle,
+            customPartMap = state.settings.customPartMap,
             onDismiss = { showCycleEditor = false },
             onSave = onSetCycle
         )

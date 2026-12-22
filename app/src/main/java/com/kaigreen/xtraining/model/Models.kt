@@ -273,19 +273,42 @@ data class WeightRow(
     val kg: Double = 0.0
 )
 
+@Serializable
+data class PrepEx(
+    val name: String = "",
+    val sets: Int = 4,
+    val reps: String = "8-12",
+    val note: String = "",
+    val rows: List<SetRow>? = null,
+    @Transient val localId: String = UUID.randomUUID().toString()
+) {
+    fun isCardio(customPartMap: Map<String, String> = emptyMap()): Boolean =
+        Parts.of(name, customPartMap) == "有氧"
+
+    val isCardio: Boolean get() = isCardio(emptyMap())
+
+    fun setRows(customPartMap: Map<String, String> = emptyMap()): List<SetRow> =
+        rows ?: List(maxOf(1, if (isCardio(customPartMap)) 1 else sets)) { SetRow() }
+}
+
 /**
- * 分化周期计划
+ * 分化周期 / 训练计划（支持按星期或按循环，每天可配动作模板；旧 xt.cycle 无 weekly/plans 字段照常兼容）
  */
 @Serializable
 data class Cycle(
     val on: Boolean = false,
     val steps: List<List<String>> = defaultSteps,
-    val start: String = ""
+    val start: String = "",
+    val weekly: Boolean? = null,           // true：steps 固定 7 天，下标 0 = 周一
+    val plans: List<List<PrepEx>>? = null  // 每天的动作模板，下标和 steps 对齐
 ) {
-    /** 计算指定日期是周期的第几天（0-based），兼容 start 为空、跨月与负数取模 */
+    val isWeekly: Boolean get() = weekly == true
+
+    /** 计算指定日期是周期的第几天（0-based），支持按星期、start 为空、跨月/跨年与负数取模 */
     fun index(day: String = Day.today): Int {
         val n = steps.size
         if (n <= 0) return 0
+        if (isWeekly) return weekdayIndex(day) % n
         val anchor = start.ifBlank { day }
         val k = Day.between(anchor, day) % n
         return (k + n) % n
@@ -296,12 +319,105 @@ data class Cycle(
         return steps[index(day)]
     }
 
-    fun isRestDay(day: String = Day.today): Boolean = on && stepFor(day).isEmpty()
+    fun isRestDay(day: String = Day.today, customPartMap: Map<String, String> = emptyMap()): Boolean {
+        if (!on || steps.isEmpty()) return false
+        val idx = index(day)
+        return effectiveParts(idx, customPartMap).isEmpty()
+    }
+
+    /** 第 i 天的名字：按星期 = 周一，按循环 = 第1天 */
+    fun dayLabel(i: Int, isChinese: Boolean): String =
+        if (isWeekly) weekdayName(i, isChinese)
+        else if (isChinese) "第${i + 1}天" else "Day ${i + 1}"
+
+    /** 第 i 天的动作模板（只算有名字的动作） */
+    fun plan(at: Int): List<PrepEx> {
+        val list = plans ?: return emptyList()
+        if (at !in list.indices) return emptyList()
+        return list[at].filter { it.name.trim().isNotEmpty() }
+    }
+
+    /** 第 i 天实际涉及的部位（合并 steps[i] 与模板动作自动识别的部位，按 Parts.all 顺序去重） */
+    fun effectiveParts(at: Int, customPartMap: Map<String, String> = emptyMap()): List<String> {
+        if (at !in steps.indices) return emptyList()
+        val seen = linkedSetOf<String>()
+        for (p in steps[at]) seen.add(p)
+        for (ex in plan(at)) {
+            Parts.of(ex.name, customPartMap)?.let { seen.add(it) }
+        }
+        return Parts.all.filter { it in seen }
+    }
+
+    /** 列出所有训练/模板日下标：今天按计划的那天排第一，过滤纯休息日（若全空则保留全部） */
+    fun orderedSelectableDayIndices(scheduledToday: Int): List<Int> {
+        if (steps.isEmpty()) return emptyList()
+        val nonRest = steps.indices.filter { steps[it].isNotEmpty() || plan(it).isNotEmpty() }
+        val ordered = (if (nonRest.isEmpty()) steps.indices.toList() else nonRest).toMutableList()
+        if (scheduledToday in steps.indices) {
+            val pos = ordered.indexOf(scheduledToday)
+            if (pos >= 0) ordered.removeAt(pos)
+            ordered.add(0, scheduledToday)
+        }
+        return ordered
+    }
+
+    /** 手动选部位时，自动寻找部位相同的模板日（仅在配置了动作模板的日子里匹配）；找不到返回 null */
+    fun matchingPlanDayIndex(
+        pickedParts: List<String>,
+        customPartMap: Map<String, String> = emptyMap()
+    ): Int? {
+        val target = pickedParts.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        if (target.isEmpty()) return null
+        val candidates = steps.indices.filter { plan(it).isNotEmpty() }
+        if (candidates.isEmpty()) return null
+        val wantsCardio = "有氧" in target
+
+        fun normalized(parts: List<String>): Set<String> {
+            val s = parts.toSet()
+            return if (wantsCardio) s else s - "有氧"
+        }
+
+        // 1) 与计划该天 steps 完全一致
+        candidates.firstOrNull { normalized(steps[it]) == target }?.let { return it }
+        // 2) 与该天模板动作推算出的部位完全一致
+        candidates.firstOrNull { normalized(effectiveParts(it, customPartMap)) == target }?.let { return it }
+        // 3) steps 包含全部所选部位（优先额外部位最少）
+        candidates.filter { target.all { t -> t in normalized(steps[it]) } }
+            .minByOrNull { normalized(steps[it]).size }
+            ?.let { return it }
+        // 4) effectiveParts 包含全部所选部位（优先额外部位最少）
+        return candidates.filter { target.all { t -> t in normalized(effectiveParts(it, customPartMap)) } }
+            .minByOrNull { normalized(effectiveParts(it, customPartMap)).size }
+    }
+
+    /** 改天数后把模板补齐/截断，保证和 steps 一样长；若全部为空则 plans 置 null */
+    fun normalizePlans(): Cycle {
+        val raw = plans ?: emptyList()
+        val adjusted = when {
+            raw.size < steps.size -> raw + List(steps.size - raw.size) { emptyList() }
+            raw.size > steps.size -> raw.take(steps.size)
+            else -> raw
+        }
+        return copy(plans = if (adjusted.all { it.isEmpty() }) null else adjusted)
+    }
 
     companion object {
         val defaultSteps: List<List<String>> = listOf(
             listOf("胸"), listOf("背"), listOf("腿"), emptyList(), listOf("肩", "手臂"), emptyList()
         )
+
+        /** 周一 = 0 … 周日 = 6 */
+        fun weekdayIndex(day: String): Int {
+            val d = Day.parse(day) ?: LocalDate.now()
+            return d.dayOfWeek.value - 1
+        }
+
+        fun weekdayName(i: Int, isChinese: Boolean): String {
+            val zh = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+            val en = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+            val k = ((i % 7) + 7) % 7
+            return if (isChinese) zh[k] else en[k]
+        }
 
         fun startFor(todayIndex: Int, today: String = Day.today): String =
             Day.add(today, -todayIndex)
@@ -312,6 +428,57 @@ data class Cycle(
             } else {
                 DataVocab.partsJoined(step, "+", isChinese)
             }
+
+        /** 按模板生成一次训练：动作、组数、模板里填好的重量/次数带进来；部位按动作推算，推不出用这一天的部位 */
+        fun workout(
+            from: List<PrepEx>,
+            parts: List<String>,
+            customPartMap: Map<String, String> = emptyMap(),
+            date: String = Day.today
+        ): Workout {
+            val exercises = from
+                .filter { it.name.trim().isNotEmpty() }
+                .map { x ->
+                    val rows = x.setRows(customPartMap)
+                    val sets = if (x.isCardio(customPartMap)) {
+                        listOf(SetRow(min = rows.firstOrNull()?.min ?: ""))
+                    } else {
+                        rows.map { SetRow(w = it.w, r = it.r, p = it.p) }
+                    }
+                    Exercise(name = x.name.trim(), sets = sets)
+                }
+            val inferred = linkedSetOf<String>()
+            for (ex in exercises) {
+                Parts.of(ex.name, customPartMap)?.let { inferred.add(it) }
+            }
+            for (p in parts) inferred.add(p)
+            return Workout(
+                date = date,
+                parts = Parts.all.filter { it in inferred },
+                exercises = exercises
+            )
+        }
+
+        /** 首页 / 开始页模板行右边的小字：4 × 8-12 / 20 分钟 */
+        fun planDetail(
+            x: PrepEx,
+            isChinese: Boolean,
+            customPartMap: Map<String, String> = emptyMap()
+        ): String {
+            val rows = x.setRows(customPartMap)
+            if (x.isCardio(customPartMap)) {
+                val m = rows.firstOrNull()?.min?.trim().orEmpty()
+                if (m.isEmpty()) return if (isChinese) "有氧" else "Cardio"
+                return if (isChinese) "$m 分钟" else "$m min"
+            }
+            val n = rows.size
+            val reps = rows.firstOrNull { it.r.isNotBlank() }?.r ?: x.reps
+            return if (reps.isBlank()) {
+                if (isChinese) "$n 组" else "$n sets"
+            } else {
+                "$n × $reps"
+            }
+        }
 
         data class Preset(
             val zhName: String,
@@ -381,18 +548,18 @@ data class Backup(
     val ink: Map<String, String>? = null
 )
 
-enum class Trend { UP, DOWN }
+enum class Trend { UP, SAME, DOWN, NONE }
 
 object DeltaCalc {
     const val MINUS: String = "\u2212" // Unicode minus
 
     fun setDelta(cur: SetRow, prev: SetRow?, inLb: Boolean, isChinese: Boolean): Pair<String, Trend>? {
+        if (cur.normalizedTag != null || prev == null || prev.normalizedTag != null) return null
         if (cur.w.trim().isEmpty() && cur.r.trim().isEmpty()) return null
         val w = cur.w.trim().toDoubleOrNull() ?: return null
         val r = SetRow.total(cur.r) ?: return null
-        val p = prev ?: return null
-        val pw = p.w.trim().toDoubleOrNull() ?: return null
-        val pr = SetRow.total(p.r) ?: 0.0
+        val pw = prev.w.trim().toDoubleOrNull() ?: return null
+        val pr = SetRow.total(prev.r) ?: 0.0
 
         if (abs(w - pw) > 0.001) {
             val unit = if (inLb) "lb" else "kg"
@@ -407,43 +574,6 @@ object DeltaCalc {
             val sign = if (r > pr) "+" else MINUS
             return "$sign$unitText" to if (r > pr) Trend.UP else Trend.DOWN
         }
-        return null
-    }
-
-    fun exerciseDelta(
-        todaySets: List<SetRow>,
-        prevSets: List<SetRow>?,
-        allTimeBestBeforeToday: Double?,
-        inLb: Boolean,
-        isChinese: Boolean
-    ): Pair<String, Trend>? {
-        val prev = prevSets?.takeIf { it.isNotEmpty() } ?: return null
-        val topToday = todaySets.maxOfOrNull { it.weight } ?: 0.0
-        val topPrev = prev.maxOfOrNull { it.weight } ?: 0.0
-        if (topToday > 0 && allTimeBestBeforeToday != null && topToday > allTimeBestBeforeToday + 0.001) {
-            return "PR" to Trend.UP
-        }
-        val unit = if (inLb) "lb" else "kg"
-        if (topToday > topPrev + 0.001) {
-            val dispDiff = WU.round2HalfUp(WU.display(topToday, inLb) - WU.display(topPrev, inLb))
-            val mag = if (abs(dispDiff) >= 0.01) WU.fmtNum(abs(dispDiff)) else WU.deltaText(topToday - topPrev, inLb)
-            return "+$mag $unit" to Trend.UP
-        }
-        if (topToday < topPrev - 0.001) {
-            val dispDiff = WU.round2HalfUp(WU.display(topToday, inLb) - WU.display(topPrev, inLb))
-            val mag = if (abs(dispDiff) >= 0.01) WU.fmtNum(abs(dispDiff)) else WU.deltaText(topToday - topPrev, inLb)
-            return "$MINUS$mag $unit" to Trend.DOWN
-        }
-        if (todaySets.size > prev.size) {
-            val n = todaySets.size - prev.size
-            val txt = if (isChinese) "多 $n 组" else "+$n sets"
-            return txt to Trend.UP
-        }
-        val todayReps = todaySets.filter { abs(it.weight - topToday) <= 0.001 }.maxOfOrNull { it.reps } ?: 0.0
-        val prevReps = prev.filter { abs(it.weight - topPrev) <= 0.001 }.maxOfOrNull { it.reps } ?: 0.0
-        val diff = WU.roundHalfUp(todayReps - prevReps).toInt()
-        if (diff > 0) return (if (isChinese) "+${diff} 次" else "+$diff reps") to Trend.UP
-        if (diff < 0) return (if (isChinese) "$MINUS${abs(diff)} 次" else "$MINUS${abs(diff)} reps") to Trend.DOWN
         return null
     }
 }

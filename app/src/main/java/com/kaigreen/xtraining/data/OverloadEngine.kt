@@ -1,7 +1,6 @@
 package com.kaigreen.xtraining.data
 
 import com.kaigreen.xtraining.model.*
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -36,37 +35,30 @@ data class ProgramCheckup(
 )
 
 /**
- * 渐进超负荷、六片花瓣进度、训练强度条与 4 周训练体检算法引擎（1:1 对齐 iOS Overload.swift）
+ * 渐进超负荷、六片花瓣进度、训练强度条与 4 周训练体检算法引擎：
+ * 所有进步结论与下次目标全部统一转调 ProgressJudge，不再保留两套规则。
  */
 object OverloadEngine {
     /** 改良 Epley 公式（次数封顶 15 次） */
     fun e1(w: Double, r: Double): Double =
         if (r <= 1.0) w else w * (1.0 + min(r, 15.0) / 30.0)
 
-    fun state(cur: OverloadPoint, prev: OverloadPoint?): OverloadState {
+    /** 统一转调 ProgressJudge.verdict */
+    fun state(cur: OverloadPoint, prev: OverloadPoint?, deloadPlanned: Boolean = false): OverloadState {
         if (prev == null) return OverloadState.NONE
-        return when {
-            cur.e1 > prev.e1 * 1.005 -> OverloadState.DONE
-            cur.e1 >= prev.e1 * 0.995 -> OverloadState.SAME
-            else -> OverloadState.MISS
-        }
+        return ProgressJudge.verdict(
+            cur = ProgressJudge.Best(cur.weightKg, cur.reps),
+            prev = ProgressJudge.Best(prev.weightKg, prev.reps),
+            deloadPlanned = deloadPlanned
+        ).toOverloadState()
     }
 
-    /** 下次目标重量与次数建议 */
-    fun nextTarget(last: OverloadPoint, part: String, inLb: Boolean): Pair<Double, Double> {
-        val lower = (part == "腿" || part == "背")
-        if (last.reps >= 12.0) {
-            val step = if (inLb) 5.0 else 2.5
-            val curDisp = WU.display(last.weightKg, inLb)
-            val pct = if (lower) 0.05 else 0.025
-            val upDisp = max(step, WU.roundHalfUp(curDisp * pct / step) * step)
-            val nextDisp = max(curDisp + step, WU.roundHalfUp((curDisp + upDisp) / step) * step)
-            return WU.toKg(nextDisp, fromLb = inLb) to 8.0
-        }
-        return last.weightKg to (last.reps + 1.0)
-    }
+    /** 按时间顺序（旧 → 新）计算每次的结论（含连续 3 次退步后的蓝色减载） */
+    fun states(points: List<OverloadPoint>): List<OverloadState> =
+        ProgressJudge.verdicts(points.map { ProgressJudge.Best(it.weightKg, it.reps) })
+            .map { it.toOverloadState() }
 
-    /** 抽取某个动作按日聚合的历史最佳点（每日取 e1 最大组） */
+    /** 抽取某个动作按日聚合的历史最佳点（每日取正式组中 ProgressJudge.best 最高一组，自动跳过热身/递减组） */
     fun pointsForExercise(
         workouts: List<Workout>,
         exerciseName: String
@@ -76,18 +68,16 @@ object OverloadEngine {
         for (w in asc) {
             for (ex in w.exercises) {
                 if (ex.name != exerciseName) continue
-                val bestSet = ex.sets
-                    .filter { it.weight > 0.0 && it.reps > 0.0 }
-                    .maxByOrNull { e1(it.weight, it.reps) } ?: continue
+                val best = ProgressJudge.best(ex.sets) ?: continue
                 val pt = OverloadPoint(
                     date = w.date,
-                    weightKg = bestSet.weight,
-                    reps = bestSet.reps,
-                    e1 = e1(bestSet.weight, bestSet.reps),
+                    weightKg = best.weight,
+                    reps = best.reps,
+                    e1 = best.score,
                     volume = ex.volume
                 )
                 val existing = byDate[w.date]
-                if (existing == null || pt.e1 > existing.e1) {
+                if (existing == null || pt.e1 > existing.e1 || (pt.e1 == existing.e1 && pt.weightKg > existing.weightKg)) {
                     byDate[w.date] = pt
                 }
             }
@@ -95,14 +85,44 @@ object OverloadEngine {
         return byDate.values.sortedBy { it.date }
     }
 
-    /** 按部位汇总所有非有氧动作的渐进超负荷摘要 */
+    /** 抽取某个动作每次训练的组列表（旧 → 新），用于 ProgressJudge.nextTarget 双进阶计算 */
+    fun historySetsForExercise(
+        workouts: List<Workout>,
+        exerciseName: String,
+        beforeDate: String? = null,
+        skipWorkoutId: String? = null
+    ): List<List<SetRow>> {
+        val byDate = linkedMapOf<String, List<SetRow>>()
+        val asc = workouts
+            .filter { w ->
+                w.id != skipWorkoutId && (beforeDate == null || w.date < beforeDate)
+            }
+            .sortedWith(compareBy<Workout> { it.date }.thenBy { it.createdAt })
+        for (w in asc) {
+            for (ex in w.exercises) {
+                if (ex.name != exerciseName) continue
+                if (ProgressJudge.scoredSets(ex.sets).isEmpty()) continue
+                val existing = byDate[w.date]
+                val curBest = ProgressJudge.best(ex.sets)
+                val oldBest = existing?.let { ProgressJudge.best(it) }
+                if (existing == null || (curBest != null && (oldBest == null || curBest.score > oldBest.score))) {
+                    byDate[w.date] = ex.sets
+                }
+            }
+        }
+        return byDate.values.toList()
+    }
+
+    /** 按部位汇总所有非有氧动作的渐进超负荷摘要（全部走 ProgressJudge） */
     fun summariesForPart(
         workouts: List<Workout>,
         part: String,
         globalLb: Boolean,
         perExerciseUnit: Boolean,
         exerciseUnits: Map<String, String>,
-        customPartMap: Map<String, String> = emptyMap()
+        customPartMap: Map<String, String> = emptyMap(),
+        cycle: Cycle = Cycle(),
+        exerciseTargets: Map<String, Double> = emptyMap()
     ): List<ExerciseOverloadSummary> {
         val names = workouts
             .sortedWith(compareByDescending<Workout> { it.date }.thenByDescending { it.createdAt })
@@ -114,18 +134,26 @@ object OverloadEngine {
         return names.mapNotNull { name ->
             val pts = pointsForExercise(workouts, name)
             if (pts.isEmpty()) return@mapNotNull null
-            val last = pts.last()
-            val prev = pts.dropLast(1).lastOrNull()
-            val st = state(last, prev)
-            var misses = 0
-            for (i in pts.size - 1 downTo 1) {
-                if (state(pts[i], pts[i - 1]) == OverloadState.MISS) misses++ else break
-            }
-            val addReady = pts.size >= 2 && pts.takeLast(2).all { it.reps >= 12.0 }
+            val allStates = states(pts)
+            val st = allStates.lastOrNull() ?: OverloadState.NONE
+            val bests = pts.map { ProgressJudge.Best(it.weightKg, it.reps) }
+            val misses = ProgressJudge.downStreak(bests)
             val inLb = WU.isLbForExercise(name, globalLb, perExerciseUnit, exerciseUnits)
-            val (nextKg, nextReps) = nextTarget(last, part, inLb)
+            val historySets = historySetsForExercise(workouts, name)
+            val range = ProgressJudge.repRange(name, ProgressJudge.templateReps(name, cycle))
+            val computedTarget = ProgressJudge.nextTarget(historySets, range, name, inLb)
+
+            // 用户手动设过目标重量（xt.targets）的动作，仍以用户设的为准
+            val manualTargetKg = exerciseTargets[name]
+            val effectiveNextKg = manualTargetKg ?: computedTarget.weight ?: pts.last().weightKg
+            val effectiveNextReps = when (computedTarget.kind) {
+                ProgressJudge.TargetKind.ADD_WEIGHT -> computedTarget.range.low.toDouble()
+                ProgressJudge.TargetKind.ADD_REPS -> (pts.last().reps + 1.0).coerceAtMost(computedTarget.range.high.toDouble())
+                ProgressJudge.TargetKind.DELOAD -> computedTarget.range.low.toDouble()
+                ProgressJudge.TargetKind.FIRST -> computedTarget.range.low.toDouble()
+            }
             val gainPct = if (pts.size >= 2 && pts.first().e1 > 0.0) {
-                (last.e1 / pts.first().e1 - 1.0) * 100.0
+                (pts.last().e1 / pts.first().e1 - 1.0) * 100.0
             } else null
 
             ExerciseOverloadSummary(
@@ -134,15 +162,16 @@ object OverloadEngine {
                 points = pts,
                 state = st,
                 missStreak = misses,
-                addWeightReady = addReady,
-                nextTargetKg = nextKg,
-                nextTargetReps = nextReps,
-                gainPct = gainPct
+                addWeightReady = computedTarget.kind == ProgressJudge.TargetKind.ADD_WEIGHT,
+                nextTargetKg = effectiveNextKg,
+                nextTargetReps = effectiveNextReps,
+                gainPct = gainPct,
+                target = computedTarget
             )
         }
     }
 
-    /** 本月六片花瓣进度计算 */
+    /** 本月六片花瓣进度计算（全部走 ProgressJudge，跳过热身/递减组） */
     fun monthlyPetals(
         workouts: List<Workout>,
         monthPrefix: String = Day.monthPrefix(),
@@ -150,7 +179,7 @@ object OverloadEngine {
     ): List<PetalSlice> {
         val asc = workouts.sortedWith(compareBy<Workout> { it.date }.thenBy { it.createdAt })
         return Parts.strength.map { part ->
-            val prevMap = mutableMapOf<String, OverloadPoint>()
+            val prevMap = mutableMapOf<String, ProgressJudge.Best>()
             val allTimeBest = mutableMapOf<String, Double>()
             var improved = 0
             var total = 0
@@ -163,19 +192,20 @@ object OverloadEngine {
                 val inMonth = w.date.startsWith(monthPrefix)
                 if (inMonth) trained = true
                 for (ex in exs) {
-                    val bestSet = ex.sets.filter { it.weight > 0.0 && it.reps > 0.0 }
-                        .maxByOrNull { e1(it.weight, it.reps) } ?: continue
-                    val cur = OverloadPoint(w.date, bestSet.weight, bestSet.reps, e1(bestSet.weight, bestSet.reps), ex.volume)
+                    val cur = ProgressJudge.best(ex.sets) ?: continue
                     val prev = prevMap[ex.name]
                     val oldBest = allTimeBest[ex.name]
                     if (inMonth && prev != null) {
                         total++
-                        val isImp = cur.e1 > prev.e1 * 1.005 || (abs(cur.weightKg - prev.weightKg) <= 0.01 && cur.reps > prev.reps)
-                        if (isImp) improved++
-                        if (oldBest != null && cur.e1 > oldBest * 1.005) hasPR = true
+                        if (ProgressJudge.verdict(cur, prev) == ProgressVerdict.UP) {
+                            improved++
+                        }
+                        if (oldBest != null && cur.score > oldBest * (1.0 + ProgressJudge.TOLERANCE)) {
+                            hasPR = true
+                        }
                     }
                     prevMap[ex.name] = cur
-                    if (oldBest == null || cur.e1 > oldBest) allTimeBest[ex.name] = cur.e1
+                    if (oldBest == null || cur.score > oldBest) allTimeBest[ex.name] = cur.score
                 }
             }
             PetalSlice(part, improved, total, hasPR, trained)
@@ -217,7 +247,7 @@ object OverloadEngine {
         if (uniqueDays.size < 3) {
             return ProgramCheckup(100, sufficientData = false, items = emptyList())
         }
-        val allSets = window.flatMap { it.second }.flatMap { it.sets }
+        val allSets = window.flatMap { it.second }.flatMap { ProgressJudge.workingSets(it.sets) }
         val weeklySets = allSets.size / 4.0
         val freq = uniqueDays.size / 4.0
         val sortedReps = allSets.map { it.reps }.filter { it > 0.0 }.sorted()

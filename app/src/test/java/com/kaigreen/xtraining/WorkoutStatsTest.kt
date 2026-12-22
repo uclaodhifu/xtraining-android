@@ -60,18 +60,28 @@ class WorkoutStatsTest {
     }
 
     @Test
-    fun overloadEngine_e1CapsAt15AndRecommendsWeightIncreaseAt12Reps() {
+    fun overloadEngine_e1CapsAt15AndDelegatesNextTargetToProgressJudge() {
         assertEquals(150.0, OverloadEngine.e1(100.0, 15.0), 0.001)
         assertEquals(150.0, OverloadEngine.e1(100.0, 20.0), 0.001) // 封顶 15 次
 
-        val pt = OverloadPoint("2026-12-14", weightKg = 100.0, reps = 12.0, e1 = 140.0, volume = 1200.0)
-        val (nextLegKg, nextLegReps) = OverloadEngine.nextTarget(pt, part = "腿", inLb = false)
-        assertEquals(105.0, nextLegKg, 0.01)
-        assertEquals(8.0, nextLegReps, 0.001)
+        val full = listOf(listOf(SetRow(w = "100", r = "10"), SetRow(w = "100", r = "10")))
+        val targetUp = com.kaigreen.xtraining.data.ProgressJudge.nextTarget(
+            history = full,
+            range = com.kaigreen.xtraining.data.ProgressJudge.defaultRange("深蹲"),
+            name = "深蹲",
+            inLb = false
+        )
+        assertEquals(com.kaigreen.xtraining.data.ProgressJudge.TargetKind.ADD_WEIGHT, targetUp.kind)
+        assertEquals(102.5, targetUp.weight!!, 0.01)
 
-        val ptLow = OverloadPoint("2026-12-14", weightKg = 100.0, reps = 9.0, e1 = 130.0, volume = 900.0)
-        val (sameKg, nextReps) = OverloadEngine.nextTarget(ptLow, part = "胸", inLb = false)
-        assertEquals(100.0, sameKg, 0.01)
-        assertEquals(10.0, nextReps, 0.001)
+        val partial = listOf(listOf(SetRow(w = "100", r = "9")))
+        val targetReps = com.kaigreen.xtraining.data.ProgressJudge.nextTarget(
+            history = partial,
+            range = com.kaigreen.xtraining.data.ProgressJudge.defaultRange("卧推"),
+            name = "卧推",
+            inLb = false
+        )
+        assertEquals(com.kaigreen.xtraining.data.ProgressJudge.TargetKind.ADD_REPS, targetReps.kind)
+        assertEquals(100.0, targetReps.weight!!, 0.01)
     }
 }
