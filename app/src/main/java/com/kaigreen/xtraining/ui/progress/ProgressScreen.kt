@@ -134,7 +134,8 @@ fun ProgressScreen(
     onEditWorkout: (Workout) -> Unit,
     onSetExerciseTarget: (String, Double?) -> Unit,
     onLogWeightKg: (Double, String) -> Unit,
-    onDeleteWeight: (String) -> Unit
+    onDeleteWeight: (String) -> Unit,
+    onDismissProgressUndo: () -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     val isZh = LocalIsChinese.current
@@ -147,48 +148,60 @@ fun ProgressScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(top = 12.dp, bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .fillMaxSize()
+                .statusBarsPadding()
         ) {
-            Text(
-                text = if (isZh) "进步" else "Progress",
-                color = cs.onBackground,
-                fontSize = 32.sp,
-                fontWeight = FontWeight.Bold
-            )
-            PixelSegmentedRow(
-                options = if (isZh) listOf("渐进超负荷", "体重 (kg)") else listOf("Overload", "Weight (kg)"),
-                selectedIndex = pagerState.currentPage,
-                onSelect = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } }
-            )
-        }
-
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier.fillMaxSize()
-        ) { page ->
-            when (page) {
-                0 -> StrengthOverloadTab(
-                    state = state,
-                    onEditWorkout = onEditWorkout,
-                    onSetExerciseTarget = onSetExerciseTarget
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 12.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = if (isZh) "进步" else "Progress",
+                    color = cs.onBackground,
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.Bold
                 )
-                1 -> BodyWeightTab(
-                    state = state,
-                    onLogWeightKg = onLogWeightKg,
-                    onDeleteWeight = onDeleteWeight
+                PixelSegmentedRow(
+                    options = if (isZh) listOf("渐进超负荷", "体重 (kg)") else listOf("Overload", "Weight (kg)"),
+                    selectedIndex = pagerState.currentPage,
+                    onSelect = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } }
                 )
             }
+
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                when (page) {
+                    0 -> StrengthOverloadTab(
+                        state = state,
+                        onEditWorkout = onEditWorkout,
+                        onSetExerciseTarget = onSetExerciseTarget
+                    )
+                    1 -> BodyWeightTab(
+                        state = state,
+                        onLogWeightKg = onLogWeightKg,
+                        onDeleteWeight = onDeleteWeight
+                    )
+                }
+            }
         }
+
+        UndoBar(
+            item = state.progressUndoItem,
+            onDismiss = onDismissProgressUndo,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 86.dp)
+        )
     }
 }
 
@@ -957,7 +970,8 @@ private fun MonthlyPetalCard(
 fun BodyWeightTab(
     state: UiState,
     onLogWeightKg: (Double, String) -> Unit,
-    onDeleteWeight: (String) -> Unit
+    onDeleteWeight: (String) -> Unit,
+    onDismissProgressUndo: () -> Unit = {}
 ) {
     val p = LocalXtPalette.current
     val cs = MaterialTheme.colorScheme
@@ -1089,8 +1103,9 @@ fun BodyWeightTab(
             }
         }
 
-        // 历史体重列表
+        // 历史体重列表（支持左滑删除与撤销，同时保留右侧删除按钮）
         if (state.weights.isNotEmpty()) {
+            val weightSwipeGroup = rememberSwipeGroupState()
             GlassCard {
                 Text(
                     text = if (isZh) "历史体重" else "Weight History",
@@ -1101,31 +1116,44 @@ fun BodyWeightTab(
                 Spacer(Modifier.height(8.dp))
                 state.weights.reversed().take(30).forEachIndexed { idx, row ->
                     if (idx > 0) GlassDivider(modifier = Modifier.padding(vertical = 8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    SwipeToDeleteRow(
+                        rowId = "weight-${row.date}",
+                        groupState = weightSwipeGroup,
+                        deleteActionLabel = if (isZh) "删除这条体重记录" else "Delete weight record",
+                        onDelete = { onDeleteWeight(row.date) }
                     ) {
-                        Text(row.date, color = cs.onSurfaceVariant, fontSize = 14.sp, style = TextStyle(fontFeatureSettings = "tnum"))
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(
-                                text = WU.formatBodyWeightKg(row.kg),
-                                color = cs.onSurface,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                style = TextStyle(fontFeatureSettings = "tnum")
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = null,
-                                tint = cs.onSurfaceVariant,
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clickable {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(cs.surfaceContainer)
+                                .padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(row.date, color = cs.onSurfaceVariant, fontSize = 14.sp, style = TextStyle(fontFeatureSettings = "tnum"))
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = WU.formatBodyWeightKg(row.kg),
+                                    color = cs.onSurface,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = TextStyle(fontFeatureSettings = "tnum")
+                                )
+                                IconButton(
+                                    onClick = {
                                         Haptics.tap(view)
                                         onDeleteWeight(row.date)
-                                    }
-                            )
+                                    },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = if (isZh) "删除" else "Delete",
+                                        tint = cs.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }

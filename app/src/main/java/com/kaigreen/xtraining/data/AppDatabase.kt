@@ -155,11 +155,38 @@ interface XTrainingDao {
     @Query("SELECT * FROM intake_logs ORDER BY date DESC")
     fun observeIntakeLogs(): Flow<List<IntakeLogEntity>>
 
+    @Query("SELECT * FROM intake_logs WHERE supplementId = :suppId")
+    suspend fun getIntakeLogsForSupplement(suppId: String): List<IntakeLogEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertIntakeLog(entity: IntakeLogEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertIntakeLogs(entities: List<IntakeLogEntity>)
+
     @Query("DELETE FROM intake_logs WHERE date = :date AND supplementId = :suppId")
     suspend fun deleteIntakeLog(date: String, suppId: String)
+
+    @Query("DELETE FROM intake_logs WHERE supplementId = :suppId")
+    suspend fun deleteIntakeLogsForSupplement(suppId: String)
+
+    /** 同事务删除补剂及其全部打卡记录，返回被删打卡记录供一键撤销原子还原 */
+    @Transaction
+    suspend fun deleteSupplementWithLogs(suppId: String): List<IntakeLogEntity> {
+        val logs = getIntakeLogsForSupplement(suppId)
+        deleteIntakeLogsForSupplement(suppId)
+        deleteSupplement(suppId)
+        return logs
+    }
+
+    /** 同事务原子还原补剂及其全部打卡记录 */
+    @Transaction
+    suspend fun restoreSupplementWithLogs(supp: SupplementEntity, logs: List<IntakeLogEntity>) {
+        upsertSupplement(supp)
+        if (logs.isNotEmpty()) {
+            upsertIntakeLogs(logs)
+        }
+    }
 
     // Step Samples (Phone sensor)
     @Query("SELECT * FROM step_samples ORDER BY epochMs ASC")

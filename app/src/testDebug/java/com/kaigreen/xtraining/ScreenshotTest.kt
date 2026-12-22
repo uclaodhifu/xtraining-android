@@ -23,13 +23,16 @@ import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.service.RestTimerState
 import com.kaigreen.xtraining.ui.RootScreen
 import com.kaigreen.xtraining.ui.UiState
+import com.kaigreen.xtraining.ui.cardio.CardioSessionScreen
 import com.kaigreen.xtraining.ui.diet.DietScreen
 import com.kaigreen.xtraining.ui.exlib.ExerciseDetailOverlay
 import com.kaigreen.xtraining.ui.globe.*
+import com.kaigreen.xtraining.ui.log.ExercisePickerSheetContent
 import com.kaigreen.xtraining.ui.log.LogSheetContent
 import com.kaigreen.xtraining.ui.log.WorkoutSummary
 import com.kaigreen.xtraining.ui.log.WorkoutSummaryOverlay
 import com.kaigreen.xtraining.ui.me.ClearDataSheetContent
+import com.kaigreen.xtraining.ui.start.StartTrainingScreen
 import com.kaigreen.xtraining.ui.theme.XTrainingTheme
 import org.junit.Rule
 import org.junit.Test
@@ -923,4 +926,138 @@ class ScreenshotTest {
     @Test fun shot16_timed_log_dark() = captureTimedLog(dark = true, "16-timed-log-dark.png")
     @Test fun shot17_workout_summary_light() = captureWorkoutSummary(dark = false, "17-workout-summary-light.png")
     @Test fun shot17_workout_summary_dark() = captureWorkoutSummary(dark = true, "17-workout-summary-dark.png")
+
+    // v1.3 PR 6 开始训练第二页 / 加动作多选 / 有氧选择与计时圆环（白天 / 夜间）
+    private fun captureStartTraining(dark: Boolean, filename: String) {
+        val base = demoState()
+        val withPlan = base.copy(
+            hasDraft = false,
+            activeDraft = null,
+            settings = base.settings.copy(
+                cycle = Cycle(
+                    on = true,
+                    weekly = true,
+                    steps = listOf(
+                        listOf("胸", "肩"),
+                        listOf("背"),
+                        listOf("腿"),
+                        emptyList(),
+                        listOf("手臂"),
+                        listOf("腹肌"),
+                        emptyList()
+                    ),
+                    plans = listOf(
+                        listOf(
+                            PrepEx("卧推", 4, "6-8"),
+                            PrepEx("上斜卧推", 3, "8-12"),
+                            PrepEx("蝴蝶机夹胸", 3, "10-15"),
+                            PrepEx("平板支撑", 3, "60")
+                        ),
+                        listOf(PrepEx("高位下拉", 4, "8-12")),
+                        listOf(PrepEx("深蹲", 4, "5-8")),
+                        emptyList(),
+                        listOf(PrepEx("二头弯举", 3, "10-15")),
+                        listOf(PrepEx("平板支撑", 3, "60")),
+                        emptyList()
+                    )
+                )
+            )
+        )
+        composeRule.setContent {
+            XTrainingTheme(forceDark = dark, forceChinese = true) {
+                StartTrainingScreen(
+                    state = withPlan,
+                    initialParts = listOf("胸", "肩"),
+                    onStartWorkout = { _, _ -> },
+                    onOpenCardio = {},
+                    onToggleRest = {},
+                    onOpenCycleEditor = {},
+                    onInspectExercise = {},
+                    onBack = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage(filePath = "screenshots/$filename")
+    }
+
+    private fun captureExercisePicker(dark: Boolean, filename: String) {
+        val st = demoState()
+        composeRule.setContent {
+            XTrainingTheme(forceDark = dark, forceChinese = true) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .statusBarsPadding()
+                ) {
+                    ExercisePickerSheetContent(
+                        state = st,
+                        selectedParts = listOf("胸"),
+                        existingNames = setOf("卧推"),
+                        onAddSelected = {},
+                        onInspectInfo = {}
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage(filePath = "screenshots/$filename")
+    }
+
+    private fun captureCardioPicker(dark: Boolean, filename: String) {
+        composeRule.setContent {
+            XTrainingTheme(forceDark = dark, forceChinese = true) {
+                CardioSessionScreen(
+                    sessionState = CardioSessionState(),
+                    lastUsedSport = CardioSportKind.RUN,
+                    onStartSession = { _, _, _, _ -> },
+                    onTogglePause = {},
+                    onFinishAndSave = { _, _, _ -> },
+                    onDiscardSession = {},
+                    onManualSaveCardio = { _, _ -> },
+                    onBack = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage(filePath = "screenshots/$filename")
+    }
+
+    private fun captureCardioRing(dark: Boolean, filename: String) {
+        val active = CardioSessionState(
+            active = true,
+            sessionId = "demo-cardio",
+            sport = CardioSportKind.RUN,
+            mode = CardioMode.GOAL,
+            goalMinutes = 30,
+            startedWallMs = System.currentTimeMillis() - 18 * 60_000L
+        )
+        composeRule.setContent {
+            XTrainingTheme(forceDark = dark, forceChinese = true) {
+                CardioSessionScreen(
+                    sessionState = active,
+                    lastUsedSport = CardioSportKind.RUN,
+                    onStartSession = { _, _, _, _ -> },
+                    onTogglePause = {},
+                    onFinishAndSave = { _, _, _ -> },
+                    onDiscardSession = {},
+                    onManualSaveCardio = { _, _ -> },
+                    onBack = {},
+                    staticElapsedSec = 18 * 60 + 24
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage(filePath = "screenshots/$filename")
+    }
+
+    @Test fun shot20_start_training_light() = captureStartTraining(dark = false, "20-start-training-light.png")
+    @Test fun shot20_start_training_dark() = captureStartTraining(dark = true, "20-start-training-dark.png")
+    @Test fun shot21_exercise_picker_light() = captureExercisePicker(dark = false, "21-exercise-picker-light.png")
+    @Test fun shot21_exercise_picker_dark() = captureExercisePicker(dark = true, "21-exercise-picker-dark.png")
+    @Test fun shot22_cardio_flow_light() = captureCardioPicker(dark = false, "22-cardio-flow-light.png")
+    @Test fun shot22_cardio_flow_dark() = captureCardioPicker(dark = true, "22-cardio-flow-dark.png")
+    @Test fun shot23_cardio_ring_light() = captureCardioRing(dark = false, "23-cardio-ring-light.png")
+    @Test fun shot23_cardio_ring_dark() = captureCardioRing(dark = true, "23-cardio-ring-dark.png")
 }

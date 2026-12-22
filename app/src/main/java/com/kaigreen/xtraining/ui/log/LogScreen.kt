@@ -489,7 +489,15 @@ fun LogSheetContent(
                     .padding(top = 12.dp, bottom = 140.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // 部位 FilterChip 横向选择（选中左侧显示 ✓）
+                // 1. 今天练什么：部位 FilterChip 横向选择（选中左侧显示 ✓）
+                if (draft.exercises.isEmpty()) {
+                    Text(
+                        text = if (isZh) "今天练什么" else "Today's Focus",
+                        color = cs.onSurfaceVariant,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -511,7 +519,7 @@ fun LogSheetContent(
                     }
                 }
 
-                // 照着上次练（整页仅保留这一处，按钮写「带入 N 个动作」）
+                // 2. 带入上次（整页仅保留这一处，按钮写「带入 N 个动作」）
                 if (draft.exercises.isEmpty()) {
                     val mainPart = draft.parts.firstOrNull { it != "有氧" }
                     val lastMatch = mainPart?.let { part ->
@@ -574,6 +582,65 @@ fun LogSheetContent(
                                 }
                             }
                         }
+                    }
+
+                    // 3. 自己加：4 个常用快捷芯片 + 「打开动作库」（PR 6.2）
+                    val commonQuick = remember(draft.parts, state.workouts) {
+                        val partPool = draft.parts.flatMap { p -> Parts.library[p].orEmpty() }
+                        val freqPool = state.workouts
+                            .flatMap { it.exercises }
+                            .groupingBy { it.name }
+                            .eachCount()
+                            .entries
+                            .sortedByDescending { it.value }
+                            .map { it.key }
+                        (partPool + freqPool + listOf("卧推", "深蹲", "高位下拉", "哑铃侧平举"))
+                            .distinct()
+                            .take(4)
+                    }
+                    GlassCard(cornerRadius = 22.dp, padding = 14.dp) {
+                        Text(
+                            text = if (isZh) "自己加" else "Add Yourself",
+                            color = cs.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            commonQuick.forEach { qName ->
+                                PixelFilterChip(
+                                    text = "+ ${DataVocab.exerciseDisplayName(qName, isZh)}",
+                                    selected = false,
+                                    onClick = {
+                                        val prev = state.previousSets(qName, draft.date, draft.id)
+                                        val initSet = if (Parts.of(qName, customPartMap) == "有氧") {
+                                            SetRow(min = "30")
+                                        } else {
+                                            prev?.firstOrNull()?.let { SetRow(w = it.w, r = it.r, p = it.p) } ?: SetRow()
+                                        }
+                                        onUpdateDraft { w ->
+                                            val nextParts = Parts.of(qName, customPartMap)?.let { Parts.sortParts(w.parts + it) } ?: w.parts
+                                            w.copy(parts = nextParts, exercises = w.exercises + Exercise(name = qName, sets = listOf(initSet)))
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        PixelOutlinedButton(
+                            text = if (isZh) "打开动作库" else "Open Exercise Library",
+                            icon = Icons.Rounded.MenuBook,
+                            onClick = {
+                                Haptics.tap(view)
+                                showPicker = true
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
 
@@ -772,16 +839,18 @@ fun LogSheetContent(
                     }
                 }
 
-                // 整行 Outlined 按钮「添加动作」（位于动作列表最后一个卡片下方，绝不与底栏重叠）
-                PixelOutlinedButton(
-                    text = if (isZh) "添加动作" else "Add Exercise",
-                    icon = Icons.Rounded.Add,
-                    onClick = {
-                        Haptics.tap(view)
-                        showPicker = true
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
+                // 有动作时在列表末尾放「添加动作」入口（空的新训练上方已有「自己加 + 打开动作库」）
+                if (draft.exercises.isNotEmpty()) {
+                    PixelOutlinedButton(
+                        text = if (isZh) "添加动作" else "Add Exercise",
+                        icon = Icons.Rounded.Add,
+                        onClick = {
+                            Haptics.tap(view)
+                            showPicker = true
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
 
                 // C3 长按拖动排序提示（>= 2 个动作显示）
                 if (draft.exercises.size >= 2) {
@@ -918,30 +987,37 @@ fun LogSheetContent(
         )
     }
 
-    // 动作选择弹窗
+    // 动作选择弹窗（PR 6.2：两列图多选、按点选顺序加入、精确名字判重、新建自定义动作）
     if (showPicker) {
-        ExercisePickerModal(
+        ExercisePickerBottomSheet(
             state = state,
             selectedParts = draft.parts,
             existingNames = draft.exercises.map { it.name }.toSet(),
             onDismiss = { showPicker = false },
-            onPick = { name ->
+            onAddSelected = { names ->
                 showPicker = false
-                val prev = state.previousSets(name, draft.date, draft.id)
-                val lastSetup = state.workouts
-                    .filter { it.id != draft.id }
-                    .flatMap { it.exercises }
-                    .firstOrNull { it.name == name && !it.setup.isNullOrBlank() }?.setup
-                val initialSet = if (Parts.of(name, customPartMap) == "有氧") {
-                    SetRow(min = "30")
-                } else {
-                    prev?.firstOrNull()?.let { SetRow(w = it.w, r = it.r, p = it.p) } ?: SetRow()
+                if (names.isEmpty()) return@ExercisePickerBottomSheet
+                val additions = names.map { name ->
+                    val prev = state.previousSets(name, draft.date, draft.id)
+                    val lastSetup = state.workouts
+                        .filter { it.id != draft.id }
+                        .flatMap { it.exercises }
+                        .firstOrNull { it.name == name && !it.setup.isNullOrBlank() }?.setup
+                    val initialSet = if (Parts.of(name, customPartMap) == "有氧") {
+                        SetRow(min = "30")
+                    } else if (TimedExercise.isTimed(name, state.settings.timedMap, customPartMap)) {
+                        SetRow(w = prev?.firstOrNull()?.w ?: "", r = "")
+                    } else {
+                        prev?.firstOrNull()?.let { SetRow(w = it.w, r = it.r, p = it.p) } ?: SetRow()
+                    }
+                    Exercise(name = name, sets = listOf(initialSet), setup = lastSetup)
                 }
                 onUpdateDraft { w ->
-                    val nextParts = Parts.of(name, customPartMap)?.let { Parts.sortParts(w.parts + it) } ?: w.parts
+                    val addedParts = names.mapNotNull { Parts.of(it, customPartMap) }
+                    val nextParts = if (addedParts.isNotEmpty()) Parts.sortParts(w.parts + addedParts) else w.parts
                     w.copy(
                         parts = nextParts,
-                        exercises = w.exercises + Exercise(name = name, sets = listOf(initialSet), setup = lastSetup)
+                        exercises = w.exercises + additions
                     )
                 }
             },
@@ -2638,127 +2714,5 @@ private fun RestActionPill(label: String, fg: Color, onClick: () -> Unit) {
         contentAlignment = Alignment.Center
     ) {
         Text(label, color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ExercisePickerModal(
-    state: UiState,
-    selectedParts: List<String>,
-    existingNames: Set<String>,
-    onDismiss: () -> Unit,
-    onPick: (String) -> Unit,
-    onInspectInfo: (ExerciseInfo) -> Unit
-) {
-    val cs = MaterialTheme.colorScheme
-    val isZh = LocalIsChinese.current
-    var query by remember { mutableStateOf("") }
-    var filterPart by remember { mutableStateOf(selectedParts.firstOrNull() ?: "全部") }
-
-    val historyNames = remember(state.workouts) {
-        state.workouts.flatMap { it.exercises }.map { it.name }.filter { it.isNotBlank() }.distinct()
-    }
-    val allCandidates = remember(historyNames) {
-        (historyNames + Parts.library.values.flatten() + ExerciseLib.all.map { it.name }).distinct()
-    }
-
-    val filtered = remember(query, filterPart, allCandidates) {
-        allCandidates.filter { name ->
-            val matchesPart = filterPart == "全部" || Parts.of(name, state.settings.customPartMap) == filterPart
-            val q = query.trim().lowercase()
-            val en = ExerciseLib.find(name)?.enName?.lowercase() ?: ""
-            val matchesQuery = q.isEmpty() || name.lowercase().contains(q) || en.contains(q)
-            matchesPart && matchesQuery
-        }
-    }
-
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = cs.surfaceContainerLow) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 560.dp)
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                text = if (isZh) "选择或输入动作" else "Add Exercise",
-                color = cs.onSurface,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text(if (isZh) "搜索或输入自定义动作" else "Search or enter custom") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.weight(1f)
-                )
-                if (query.trim().isNotEmpty()) {
-                    AccentCapsuleButton(
-                        text = if (isZh) "添加" else "Add",
-                        height = 48.dp,
-                        onClick = { onPick(query.trim()) }
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                (listOf("全部") + Parts.all).forEach { part ->
-                    val label = if (part == "全部") (if (isZh) "全部" else "All") else DataVocab.partLabel(part, isZh)
-                    PixelFilterChip(
-                        text = label,
-                        selected = filterPart == part,
-                        onClick = { filterPart = part }
-                    )
-                }
-            }
-
-            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                items(filtered) { name ->
-                    val info = ExerciseLib.find(name)
-                    val already = name in existingNames
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { onPick(name) }
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = DataVocab.exerciseDisplayName(name, isZh),
-                                color = if (already) cs.onSurfaceVariant else cs.onSurface,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            val part = Parts.of(name, state.settings.customPartMap)
-                            if (part != null) {
-                                Text(
-                                    text = DataVocab.partLabel(part, isZh) + (info?.let { " · ${it.equipment(isZh)}" } ?: ""),
-                                    color = cs.onSurfaceVariant,
-                                    fontSize = 12.sp
-                                )
-                            }
-                        }
-                        if (info != null) {
-                            IconButton(onClick = { onInspectInfo(info) }) {
-                                Icon(Icons.Rounded.Info, contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
-                    GlassDivider()
-                }
-            }
-        }
     }
 }

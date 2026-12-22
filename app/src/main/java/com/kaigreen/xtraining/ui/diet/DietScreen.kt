@@ -57,11 +57,13 @@ fun DietScreen(
     onAddMealEntry: (name: String, per100: Nutrition, grams: Double, meal: DietMeal, foodId: String?, source: String, unitLabel: String?) -> Unit,
     onDeleteMealEntry: (String) -> Unit,
     onSaveFood: (FoodItem) -> Unit,
+    onDeleteFood: (String) -> Unit = {},
     onUpdateGoal: (DietGoal) -> Unit,
     onLookupBarcode: suspend (String, Boolean) -> BarcodeLookupResult,
     onSaveSupplement: (Supplement) -> Unit,
     onDeleteSupplement: (String) -> Unit,
-    onToggleSupplement: (Supplement) -> Unit
+    onToggleSupplement: (Supplement) -> Unit,
+    onDismissDietUndo: () -> Unit = {}
 ) {
     val p = LocalXtPalette.current
     val isZh = LocalIsChinese.current
@@ -183,7 +185,8 @@ fun DietScreen(
                     )
                     1 -> DietLibraryTab(
                         state = state,
-                        onPickFood = { food -> portionFood = food }
+                        onPickFood = { food -> portionFood = food },
+                        onDeleteFood = onDeleteFood
                     )
                     2 -> DietGoalTab(
                         state = state,
@@ -199,6 +202,14 @@ fun DietScreen(
                 }
             }
         }
+        UndoBar(
+            item = state.dietUndoItem,
+            onDismiss = onDismissDietUndo,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        )
     }
 
     // 份量刻度尺弹窗
@@ -308,6 +319,7 @@ private fun DietTodayTab(
 ) {
     val p = LocalXtPalette.current
     val isZh = LocalIsChinese.current
+    val swipeGroup = rememberSwipeGroupState()
     val eaten = state.todayNutrition
     val target = state.todayDietTarget
     val diff = (target.kcal - eaten.kcal).roundToInt()
@@ -451,46 +463,61 @@ private fun DietTodayTab(
                     Spacer(Modifier.height(8.dp))
                     entries.forEachIndexed { idx, entry ->
                         if (idx > 0) GlassDivider(modifier = Modifier.padding(vertical = 8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        SwipeToDeleteRow(
+                            rowId = "meal-${entry.id}",
+                            groupState = swipeGroup,
+                            deleteActionLabel = if (isZh) "删除这条饮食记录" else "Delete meal entry",
+                            onDelete = { onDeleteEntry(entry.id) }
                         ) {
-                            Image(
-                                painter = painterResource(FoodArtMapper.drawableFor(entry.name)),
-                                contentDescription = null,
-                                modifier = Modifier.size(34.dp).clip(RoundedCornerShape(10.dp))
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Image(
+                                    painter = painterResource(FoodArtMapper.drawableFor(entry.name)),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(34.dp).clip(RoundedCornerShape(10.dp))
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = entry.name,
+                                        color = p.textPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val weightTxt = entry.unitLabel ?: "${WU.fmtNum(entry.grams)}g"
+                                    Text(
+                                        text = "$weightTxt · P ${WU.fmtNum(entry.total.protein)} · C ${WU.fmtNum(entry.total.carb)} · F ${WU.fmtNum(entry.total.fat)}",
+                                        color = p.textSecondary,
+                                        fontSize = 12.sp,
+                                        style = TextStyle(fontFeatureSettings = "tnum")
+                                    )
+                                }
                                 Text(
-                                    text = entry.name,
+                                    text = "${entry.total.kcal.roundToInt()}",
                                     color = p.textPrimary,
                                     fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                val weightTxt = entry.unitLabel ?: "${WU.fmtNum(entry.grams)}g"
-                                Text(
-                                    text = "$weightTxt · P ${WU.fmtNum(entry.total.protein)} · C ${WU.fmtNum(entry.total.carb)} · F ${WU.fmtNum(entry.total.fat)}",
-                                    color = p.textSecondary,
-                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                     style = TextStyle(fontFeatureSettings = "tnum")
                                 )
+                                IconButton(
+                                    onClick = { onDeleteEntry(entry.id) },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = if (isZh) "删除" else "Delete",
+                                        tint = p.textTertiary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
-                            Text(
-                                text = "${entry.total.kcal.roundToInt()}",
-                                color = p.textPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                style = TextStyle(fontFeatureSettings = "tnum")
-                            )
-                            Icon(
-                                Icons.Rounded.Close,
-                                contentDescription = null,
-                                tint = p.textTertiary,
-                                modifier = Modifier.size(16.dp).clickable { onDeleteEntry(entry.id) }
-                            )
                         }
                     }
                 }
@@ -524,12 +551,15 @@ private fun MacroMiniBar(label: String, cur: Double, target: Double, color: Colo
 @Composable
 private fun DietLibraryTab(
     state: UiState,
-    onPickFood: (FoodItem) -> Unit
+    onPickFood: (FoodItem) -> Unit,
+    onDeleteFood: (String) -> Unit
 ) {
     val p = LocalXtPalette.current
     val isZh = LocalIsChinese.current
+    val swipeGroup = rememberSwipeGroupState()
     var query by remember { mutableStateOf("") }
 
+    val customIds = remember(state.foods) { state.foods.map { it.id }.toSet() }
     val customMatches = remember(query, state.foods) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) state.foods else state.foods.filter { it.name.lowercase().contains(q) }
@@ -557,48 +587,71 @@ private fun DietLibraryTab(
 
         LazyColumn(
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(bottom = 32.dp),
+            contentPadding = PaddingValues(bottom = 80.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(combined, key = { it.id }) { food ->
-                GlassCard(
-                    cornerRadius = 20.dp,
-                    padding = 12.dp,
-                    onClick = { onPickFood(food) }
+                val isCustom = food.id in customIds
+                SwipeToDeleteRow(
+                    rowId = "food-${food.id}",
+                    groupState = swipeGroup,
+                    enabled = isCustom,
+                    shape = RoundedCornerShape(20.dp),
+                    deleteActionLabel = if (isZh) "删除自定义食物" else "Delete custom food",
+                    onDelete = { onDeleteFood(food.id) }
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    GlassCard(
+                        cornerRadius = 20.dp,
+                        padding = 12.dp,
+                        onClick = { onPickFood(food) }
                     ) {
-                        Image(
-                            painter = painterResource(FoodArtMapper.drawableFor(food.name)),
-                            contentDescription = null,
-                            modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp))
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = food.name,
-                                color = p.textPrimary,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Image(
+                                painter = painterResource(FoodArtMapper.drawableFor(food.name)),
+                                contentDescription = null,
+                                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp))
                             )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = food.name,
+                                    color = p.textPrimary,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "100g · P ${WU.fmtNum(food.per.protein)}g · C ${WU.fmtNum(food.per.carb)}g · F ${WU.fmtNum(food.per.fat)}g",
+                                    color = p.textSecondary,
+                                    fontSize = 12.sp,
+                                    style = TextStyle(fontFeatureSettings = "tnum")
+                                )
+                            }
                             Text(
-                                text = "100g · P ${WU.fmtNum(food.per.protein)}g · C ${WU.fmtNum(food.per.carb)}g · F ${WU.fmtNum(food.per.fat)}g",
-                                color = p.textSecondary,
-                                fontSize = 12.sp,
+                                text = "${food.per.kcal.roundToInt()} kcal",
+                                color = p.accent,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
                                 style = TextStyle(fontFeatureSettings = "tnum")
                             )
+                            if (isCustom) {
+                                IconButton(
+                                    onClick = { onDeleteFood(food.id) },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.DeleteOutline,
+                                        contentDescription = if (isZh) "删除" else "Delete",
+                                        tint = p.textTertiary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
-                        Text(
-                            text = "${food.per.kcal.roundToInt()} kcal",
-                            color = p.accent,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            style = TextStyle(fontFeatureSettings = "tnum")
-                        )
                     }
                 }
             }
@@ -709,6 +762,7 @@ private fun SupplementsTab(
 ) {
     val p = LocalXtPalette.current
     val isZh = LocalIsChinese.current
+    val swipeGroup = rememberSwipeGroupState()
     val active = state.supplements.filter { it.active }
     val takenIds = state.intakeLogs
         .filter { it.date == state.today && it.status == IntakeStatus.taken }
@@ -785,50 +839,64 @@ private fun SupplementsTab(
                         list.forEachIndexed { idx, supp ->
                             if (idx > 0) GlassDivider(modifier = Modifier.padding(vertical = 10.dp))
                             val taken = supp.id in takenIds
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onToggleTaken(supp) },
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                            SwipeToDeleteRow(
+                                rowId = "supp-${supp.id}",
+                                groupState = swipeGroup,
+                                deleteActionLabel = if (isZh) "删除补剂及打卡记录" else "Delete supplement",
+                                onDelete = { onDeleteSupplement(supp.id) }
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = supp.name,
-                                        color = p.textPrimary,
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    val desc = buildString {
-                                        append("${WU.fmtNum(supp.dose)} ${supp.perServing}")
-                                        if (supp.note.isNotBlank()) append(" · ${supp.note}")
-                                        supp.remaining?.let { rem ->
-                                            append(if (isZh) " · 剩 $rem" else " · $rem left")
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                                        .clickable { onToggleTaken(supp) }
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = supp.name,
+                                            color = p.textPrimary,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        val desc = buildString {
+                                            append("${WU.fmtNum(supp.dose)} ${supp.perServing}")
+                                            if (supp.note.isNotBlank()) append(" · ${supp.note}")
+                                            supp.remaining?.let { rem ->
+                                                append(if (isZh) " · 剩 $rem" else " · $rem left")
+                                            }
                                         }
+                                        Text(desc, color = p.textSecondary, fontSize = 13.sp)
                                     }
-                                    Text(desc, color = p.textSecondary, fontSize = 13.sp)
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Icon(
-                                        Icons.Rounded.DeleteOutline,
-                                        contentDescription = null,
-                                        tint = p.textTertiary,
-                                        modifier = Modifier.size(18.dp).clickable { onDeleteSupplement(supp.id) }
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .clip(CircleShape)
-                                            .background(if (taken) p.accent else Color.Transparent)
-                                            .border(
-                                                width = 1.5.dp,
-                                                color = if (taken) p.accent else p.textTertiary,
-                                                shape = CircleShape
-                                            ),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (taken) {
-                                            Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        IconButton(
+                                            onClick = { onDeleteSupplement(supp.id) },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.DeleteOutline,
+                                                contentDescription = if (isZh) "删除" else "Delete",
+                                                tint = p.textTertiary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(if (taken) p.accent else Color.Transparent)
+                                                .border(
+                                                    width = 1.5.dp,
+                                                    color = if (taken) p.accent else p.textTertiary,
+                                                    shape = CircleShape
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (taken) {
+                                                Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+                                            }
                                         }
                                     }
                                 }
