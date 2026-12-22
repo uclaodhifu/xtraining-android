@@ -657,7 +657,7 @@ fun LogSheetContent(
                                         val curEx = exs[idx]
                                         if (setIdx !in curEx.sets.indices) return@onUpdateDraft w
                                         val sets = curEx.sets.toMutableList()
-                                        sets[setIdx] = sets[setIdx].copy(tag = SetRow.cycleTag(sets[setIdx].tag))
+                                        sets[setIdx] = sets[setIdx].cycleTag()
                                         exs[idx] = curEx.copy(sets = sets)
                                         w.copy(exercises = exs)
                                     }
