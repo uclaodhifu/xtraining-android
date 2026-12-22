@@ -69,7 +69,8 @@ internal data class DraftWorkoutDto(
     val mood: Int? = null,
     val createdAt: Double = 0.0,
     val editedAt: Double = 0.0,
-    val gym: GymRef? = null
+    val gym: GymRef? = null,
+    val activeTimedRun: ActiveTimedRun? = null
 ) {
     fun toModel(): Workout = Workout(
         id = id.ifBlank { UUID.randomUUID().toString() },
@@ -85,7 +86,7 @@ internal data class DraftWorkoutDto(
     )
 
     companion object {
-        fun from(w: Workout): DraftWorkoutDto = DraftWorkoutDto(
+        fun from(w: Workout, activeTimedRun: ActiveTimedRun? = null): DraftWorkoutDto = DraftWorkoutDto(
             id = w.id,
             date = w.date,
             parts = w.parts,
@@ -115,7 +116,8 @@ internal data class DraftWorkoutDto(
             mood = w.mood,
             createdAt = w.createdAt,
             editedAt = w.editedAt,
-            gym = w.gym
+            gym = w.gym,
+            activeTimedRun = activeTimedRun
         )
     }
 }
@@ -162,7 +164,7 @@ class EntryDraftStore(
     }
 
     /** 原子落盘；若动作列表和备注都空则直接清除草稿 */
-    fun save(workout: Workout) {
+    fun save(workout: Workout, activeTimedRun: ActiveTimedRun? = null) {
         val hasExercises = workout.exercises.any { it.name.trim().isNotEmpty() || it.sets.any { s -> s.hasContent } }
         val hasNote = workout.note.trim().isNotEmpty()
         if (!hasExercises && !hasNote) {
@@ -170,7 +172,7 @@ class EntryDraftStore(
             return
         }
         if (!draftDir.exists()) draftDir.mkdirs()
-        val encoded = json.encodeToString(DraftWorkoutDto.from(workout))
+        val encoded = json.encodeToString(DraftWorkoutDto.from(workout, activeTimedRun))
         tempFile.writeText(encoded, Charsets.UTF_8)
         if (draftFile.exists()) draftFile.delete()
         if (!tempFile.renameTo(draftFile)) {
@@ -180,15 +182,16 @@ class EntryDraftStore(
         prefs.putDraftMeta(true, workout.date)
     }
 
-    /** 读取今天的草稿（还原每组固定 localId）；不是今天的自动清掉并返回 null */
-    fun load(today: String = Day.today): Workout? {
+    /** 读取今天的草稿与正在计时的单组状态（进程重启后计时不漂移） */
+    fun loadWithTimedRun(today: String = Day.today): Pair<Workout, ActiveTimedRun?>? {
         if (!draftFile.exists()) {
             if (prefs.getBoolean(KEY_HAS_DRAFT, false)) clear()
             return null
         }
-        val parsed = runCatching {
-            json.decodeFromString<DraftWorkoutDto>(draftFile.readText(Charsets.UTF_8)).toModel()
+        val dto = runCatching {
+            json.decodeFromString<DraftWorkoutDto>(draftFile.readText(Charsets.UTF_8))
         }.getOrNull()
+        val parsed = dto?.toModel()
         if (parsed == null || parsed.date != today) {
             clear()
             return null
@@ -200,8 +203,11 @@ class EntryDraftStore(
             return null
         }
         prefs.putDraftMeta(true, parsed.date)
-        return parsed
+        return parsed to dto.activeTimedRun
     }
+
+    /** 读取今天的草稿（还原每组固定 localId）；不是今天的自动清掉并返回 null */
+    fun load(today: String = Day.today): Workout? = loadWithTimedRun(today)?.first
 
     fun clear() {
         runCatching { draftFile.delete() }

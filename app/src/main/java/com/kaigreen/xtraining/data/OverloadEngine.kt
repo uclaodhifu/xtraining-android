@@ -113,7 +113,7 @@ object OverloadEngine {
         return byDate.values.toList()
     }
 
-    /** 按部位汇总所有非有氧动作的渐进超负荷摘要（全部走 ProgressJudge） */
+    /** 按部位汇总所有非有氧、非计时动作的渐进超负荷摘要（全部走 ProgressJudge） */
     fun summariesForPart(
         workouts: List<Workout>,
         part: String,
@@ -122,12 +122,17 @@ object OverloadEngine {
         exerciseUnits: Map<String, String>,
         customPartMap: Map<String, String> = emptyMap(),
         cycle: Cycle = Cycle(),
-        exerciseTargets: Map<String, Double> = emptyMap()
+        exerciseTargets: Map<String, Double> = emptyMap(),
+        timedMap: Map<String, Boolean> = emptyMap()
     ): List<ExerciseOverloadSummary> {
         val names = workouts
             .sortedWith(compareByDescending<Workout> { it.date }.thenByDescending { it.createdAt })
             .flatMap { it.exercisesOf(part, customPartMap) }
-            .filter { !it.isCardio(customPartMap) && it.name.isNotBlank() }
+            .filter {
+                !it.isCardio(customPartMap) &&
+                    !TimedExercise.isTimed(it.name, timedMap, customPartMap) &&
+                    it.name.isNotBlank()
+            }
             .map { it.name }
             .distinct()
 
@@ -171,11 +176,12 @@ object OverloadEngine {
         }
     }
 
-    /** 本月六片花瓣进度计算（全部走 ProgressJudge，跳过热身/递减组） */
+    /** 本月六片花瓣进度计算（全部走 ProgressJudge，跳过热身/递减组与计时动作） */
     fun monthlyPetals(
         workouts: List<Workout>,
         monthPrefix: String = Day.monthPrefix(),
-        customPartMap: Map<String, String> = emptyMap()
+        customPartMap: Map<String, String> = emptyMap(),
+        timedMap: Map<String, Boolean> = emptyMap()
     ): List<PetalSlice> {
         val asc = workouts.sortedWith(compareBy<Workout> { it.date }.thenBy { it.createdAt })
         return Parts.strength.map { part ->
@@ -187,7 +193,9 @@ object OverloadEngine {
             var trained = false
 
             for (w in asc) {
-                val exs = w.exercisesOf(part, customPartMap).filter { !it.isCardio(customPartMap) }
+                val exs = w.exercisesOf(part, customPartMap).filter {
+                    !it.isCardio(customPartMap) && !TimedExercise.isTimed(it.name, timedMap, customPartMap)
+                }
                 if (exs.isEmpty()) continue
                 val inMonth = w.date.startsWith(monthPrefix)
                 if (inMonth) trained = true

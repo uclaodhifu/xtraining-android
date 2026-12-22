@@ -1,10 +1,13 @@
 package com.kaigreen.xtraining.ui.log
 
+import android.app.Activity
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,12 +39,15 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
@@ -54,10 +60,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.kaigreen.xtraining.data.ActiveTimedRun
 import com.kaigreen.xtraining.data.AutoRest
 import com.kaigreen.xtraining.data.ProgressColors
 import com.kaigreen.xtraining.data.ProgressJudge
 import com.kaigreen.xtraining.data.ProgressVerdict
+import com.kaigreen.xtraining.data.TimedExercise
 import com.kaigreen.xtraining.data.globe.PreciseLocationResult
 import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.service.RestTimerState
@@ -97,6 +105,10 @@ fun LogWorkoutBottomSheet(
     onDismissLogUndo: () -> Unit = {},
     onConsumeScrollToExercise: () -> Unit = {},
     onSetCustomPart: (String, String) -> Unit = { _, _ -> },
+    onStartTimedRun: (String, String, String, Int) -> Unit = { _, _, _, _ -> },
+    onResetTimedRun: () -> Unit = {},
+    onStopTimedRun: () -> Unit = {},
+    onSetTimedExercise: (String, Boolean) -> Unit = { _, _ -> },
     onSetExerciseUnit: (String, Boolean) -> Unit,
     onSetPlateConfig: (String, PlateCfg?) -> Unit,
     onTriggerAutoRest: (Exercise, Int, SetRow) -> Unit,
@@ -112,7 +124,8 @@ fun LogWorkoutBottomSheet(
     onOpenAppSettings: () -> Unit = {},
     onShowToast: (String) -> Unit = {},
     onReverseGeocodeCity: suspend (Double, Double) -> String = { _, _ -> "" },
-    onRefreshGlobeIfNeeded: () -> Unit = {}
+    onRefreshGlobeIfNeeded: () -> Unit = {},
+    staticTimedElapsedSec: Int? = null
 ) {
     val draft = state.activeDraft ?: Workout(date = state.today)
     val blockDismiss = !state.isEditingExisting && draft.exercises.isNotEmpty()
@@ -149,6 +162,10 @@ fun LogWorkoutBottomSheet(
             onDismissLogUndo = onDismissLogUndo,
             onConsumeScrollToExercise = onConsumeScrollToExercise,
             onSetCustomPart = onSetCustomPart,
+            onStartTimedRun = onStartTimedRun,
+            onResetTimedRun = onResetTimedRun,
+            onStopTimedRun = onStopTimedRun,
+            onSetTimedExercise = onSetTimedExercise,
             onSetExerciseUnit = onSetExerciseUnit,
             onSetPlateConfig = onSetPlateConfig,
             onTriggerAutoRest = onTriggerAutoRest,
@@ -183,6 +200,10 @@ fun LogSheetContent(
     onDismissLogUndo: () -> Unit = {},
     onConsumeScrollToExercise: () -> Unit = {},
     onSetCustomPart: (String, String) -> Unit = { _, _ -> },
+    onStartTimedRun: (String, String, String, Int) -> Unit = { _, _, _, _ -> },
+    onResetTimedRun: () -> Unit = {},
+    onStopTimedRun: () -> Unit = {},
+    onSetTimedExercise: (String, Boolean) -> Unit = { _, _ -> },
     onSetExerciseUnit: (String, Boolean) -> Unit,
     onSetPlateConfig: (String, PlateCfg?) -> Unit,
     onTriggerAutoRest: (Exercise, Int, SetRow) -> Unit,
@@ -198,7 +219,8 @@ fun LogSheetContent(
     onOpenAppSettings: () -> Unit = {},
     onShowToast: (String) -> Unit = {},
     onReverseGeocodeCity: suspend (Double, Double) -> String = { _, _ -> "" },
-    onRefreshGlobeIfNeeded: () -> Unit = {}
+    onRefreshGlobeIfNeeded: () -> Unit = {},
+    staticTimedElapsedSec: Int? = null
 ) {
     val cs = MaterialTheme.colorScheme
     val isZh = LocalIsChinese.current
@@ -294,9 +316,28 @@ fun LogSheetContent(
             delay(16L)
         }
     }
+    val context = LocalContext.current
+    val keepScreenOn = state.activeTimedRun != null
+    DisposableEffect(keepScreenOn, context) {
+        val window = (context as? Activity)?.window
+        if (keepScreenOn) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            if (keepScreenOn) {
+                window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
+    var typedTimedSetIds by remember(draft.id) { mutableStateOf<Set<String>>(emptySet()) }
+
     val customPartMap = state.settings.customPartMap
     val (doneSets, totalSets) = AutoRest.effectiveProgress(draft.exercises, customPartMap)
-    val volumeKg = AutoRest.effectiveVolumeKg(draft.exercises, customPartMap)
+    val volumeKg = AutoRest.effectiveVolumeKg(
+        exercises = draft.exercises,
+        customPartMap = customPartMap,
+        isTimed = { exName -> TimedExercise.isTimed(exName, state.settings.timedMap, customPartMap) }
+    )
     val volText = remember(volumeKg, state.settings.globalLb) {
         val v = if (state.settings.globalLb) WU.display(volumeKg, true) else volumeKg
         val unit = if (state.settings.globalLb) "lb" else "kg"
@@ -629,11 +670,18 @@ fun LogSheetContent(
                                 draftDate = draft.date,
                                 draftId = draft.id,
                                 activeSetId = state.activeSetId,
+                                activeTimedRun = state.activeTimedRun,
+                                typedTimedSetIds = typedTimedSetIds,
+                                staticTimedElapsedSec = staticTimedElapsedSec,
                                 swipeGroup = swipeGroup,
                                 onInputFocusChanged = { focused -> isAnyInputFocused = focused },
                                 onShowInfo = { ExerciseLib.find(ex.name)?.let { detailExercise = it } },
                                 onEditSetup = { setupEditingIndex = exIndex },
                                 onConfigurePlates = { plateConfigExerciseName = ex.name },
+                                onToggleTimedMode = { nextTimed ->
+                                    Haptics.tap(view)
+                                    onSetTimedExercise(ex.name, nextTimed)
+                                },
                                 onPickPart = { partPickerExerciseName = ex.name },
                                 onToggleExerciseUnit = {
                                     Haptics.tap(view)
@@ -647,6 +695,22 @@ fun LogSheetContent(
                                     Haptics.success(view)
                                     focusManager.clearFocus()
                                     onToggleSetDone(ex.localId, setId, isAnyInputFocused)
+                                },
+                                onStartTimedSet = { setId, targetSec ->
+                                    Haptics.tap(view)
+                                    focusManager.clearFocus()
+                                    onStartTimedRun(ex.localId, setId, ex.name, targetSec)
+                                },
+                                onResetTimedSet = {
+                                    Haptics.tap(view)
+                                    onResetTimedRun()
+                                },
+                                onStopTimedSet = {
+                                    Haptics.success(view)
+                                    onStopTimedRun()
+                                },
+                                onMarkTimedTyped = { setId ->
+                                    typedTimedSetIds = typedTimedSetIds + setId
                                 },
                                 onCycleSetTag = { setIdx ->
                                     Haptics.tap(view)
@@ -682,13 +746,19 @@ fun LogSheetContent(
                                 },
                                 onAddSet = {
                                     Haptics.tap(view)
+                                    val isTimedEx = TimedExercise.isTimed(ex.name, state.settings.timedMap, customPartMap)
                                     onUpdateDraft { w ->
                                         val idx = w.exercises.indexOfFirst { it.localId == ex.localId }
                                         if (idx < 0) return@onUpdateDraft w
                                         val exs = w.exercises.toMutableList()
                                         val curEx = exs[idx]
                                         val last = curEx.sets.lastOrNull()
-                                        val newSet = if (last != null) SetRow(w = last.w, r = last.r, min = last.min, p = last.p) else SetRow()
+                                        val newSet = when {
+                                            last == null -> SetRow()
+                                            // 计时动作加一组只抄重量，不抄秒数
+                                            isTimedEx -> SetRow(w = last.w)
+                                            else -> SetRow(w = last.w, r = last.r, min = last.min, p = last.p)
+                                        }
                                         exs[idx] = curEx.copy(sets = curEx.sets + newSet)
                                         w.copy(exercises = exs)
                                     }
@@ -1022,15 +1092,23 @@ private fun ExerciseLogCard(
     draftDate: String,
     draftId: String,
     activeSetId: String?,
+    activeTimedRun: ActiveTimedRun?,
+    typedTimedSetIds: Set<String>,
+    staticTimedElapsedSec: Int? = null,
     swipeGroup: SwipeGroupState,
     onInputFocusChanged: (Boolean) -> Unit,
     onShowInfo: () -> Unit,
     onEditSetup: () -> Unit,
     onConfigurePlates: () -> Unit,
+    onToggleTimedMode: (Boolean) -> Unit,
     onPickPart: () -> Unit,
     onToggleExerciseUnit: () -> Unit,
     onDeleteExercise: () -> Unit,
     onToggleSetDone: (String) -> Unit,
+    onStartTimedSet: (String, Int) -> Unit,
+    onResetTimedSet: () -> Unit,
+    onStopTimedSet: () -> Unit,
+    onMarkTimedTyped: (String) -> Unit,
     onCycleSetTag: (Int) -> Unit,
     onUpdateSet: (Int, SetRow) -> Unit,
     onDoneEditingSet: (Int, SetRow) -> Unit,
@@ -1043,9 +1121,10 @@ private fun ExerciseLogCard(
     val view = LocalView.current
 
     val isCardio = exercise.isCardio(state.settings.customPartMap)
+    val isTimed = !isCardio && TimedExercise.isTimed(exercise.name, state.settings.timedMap, state.settings.customPartMap)
     val inLb = state.isLbFor(exercise.name)
     val unitLabel = if (inLb) "lb" else "kg"
-    val plateCfg = if (isCardio) null else state.settings.plateConfigs[exercise.name]
+    val plateCfg = if (isCardio || isTimed) null else state.settings.plateConfigs[exercise.name]
 
     val prevSets = remember(exercise.name, state.workouts, draftDate, draftId) {
         state.previousSets(exercise.name, draftDate, draftId)
@@ -1058,16 +1137,22 @@ private fun ExerciseLogCard(
     }
     val historyBests = remember(historySetsAsc) { historySetsAsc.map { ProgressJudge.best(it) } }
     val deloadPlanned = remember(historyBests) { ProgressJudge.deloadDue(historyBests) }
-    val cardVerdict = remember(exercise.sets, prevSets, deloadPlanned) {
-        if (isCardio) ProgressVerdict.NONE else ProgressJudge.verdict(exercise.sets, prevSets, deloadPlanned)
+    val cardVerdict = remember(exercise.sets, prevSets, deloadPlanned, isCardio, isTimed) {
+        if (isCardio || isTimed) ProgressVerdict.NONE else ProgressJudge.verdict(exercise.sets, prevSets, deloadPlanned)
+    }
+    val timedDeltaBadge = remember(exercise.sets, prevSets, historySetsAsc, isTimed, isZh) {
+        if (!isTimed) null else {
+            val histBestSec = historySetsAsc.map { TimedExercise.bestSeconds(it) }.filter { it > 0.0 }.maxOrNull()
+            TimedExercise.deltaDisplay(exercise.sets, prevSets, histBestSec, isZh)
+        }
     }
 
     val manualTargetKg = state.settings.exerciseTargets[exercise.name]
     val templateReps = remember(exercise.name, state.settings.cycle) {
         ProgressJudge.templateReps(exercise.name, state.settings.cycle)
     }
-    val targetInfo = remember(exercise.name, historySetsAsc, templateReps, inLb, manualTargetKg) {
-        if (isCardio) {
+    val targetInfo = remember(exercise.name, historySetsAsc, templateReps, inLb, manualTargetKg, isCardio, isTimed) {
+        if (isCardio || isTimed) {
             null
         } else {
             val range = ProgressJudge.repRange(exercise.name, templateReps)
@@ -1158,7 +1243,15 @@ private fun ExerciseLogCard(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (cardVerdict != ProgressVerdict.NONE) {
+                if (timedDeltaBadge != null) {
+                    Text(
+                        text = timedDeltaBadge.text,
+                        color = ProgressColors.trendColor(timedDeltaBadge.trend, p.isDark, cs.onSurfaceVariant),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(end = 4.dp)
+                    )
+                } else if (cardVerdict != ProgressVerdict.NONE) {
                     Text(
                         text = cardVerdict.label(isZh),
                         color = ProgressColors.verdictColor(cardVerdict, p.isDark, cs.onSurfaceVariant),
@@ -1179,7 +1272,7 @@ private fun ExerciseLogCard(
                         )
                     }
                     DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                        // 严格按 3.7 顺序：动作要领、器械设置、挂片、部位、删除动作
+                        // 严格按 3.7 顺序：动作要领、器械设置、挂片、按时间记、部位、删除动作
                         DropdownMenuItem(
                             text = { Text(if (isZh) "动作要领" else "Form Cues") },
                             leadingIcon = { Icon(Icons.Rounded.Info, contentDescription = null) },
@@ -1191,10 +1284,22 @@ private fun ExerciseLogCard(
                             onClick = { menuExpanded = false; onEditSetup() }
                         )
                         if (!isCardio) {
+                            if (!isTimed) {
+                                DropdownMenuItem(
+                                    text = { Text(if (isZh) "挂片" else "Plate Mode") },
+                                    leadingIcon = { Icon(Icons.Rounded.FitnessCenter, contentDescription = null) },
+                                    onClick = { menuExpanded = false; onConfigurePlates() }
+                                )
+                            }
                             DropdownMenuItem(
-                                text = { Text(if (isZh) "挂片" else "Plate Mode") },
-                                leadingIcon = { Icon(Icons.Rounded.FitnessCenter, contentDescription = null) },
-                                onClick = { menuExpanded = false; onConfigurePlates() }
+                                text = {
+                                    Text(
+                                        if (isTimed) (if (isZh) "按次数记" else "Track by Reps")
+                                        else (if (isZh) "按时间记" else "Track by Time")
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Rounded.Timer, contentDescription = null) },
+                                onClick = { menuExpanded = false; onToggleTimedMode(!isTimed) }
                             )
                         }
                         DropdownMenuItem(
@@ -1277,6 +1382,29 @@ private fun ExerciseLogCard(
                     )
                 }
             }
+        } else if (isTimed) {
+            TimedSetsSection(
+                exercise = exercise,
+                prevSets = prevSets,
+                inLb = inLb,
+                activeSetId = activeSetId,
+                activeTimedRun = activeTimedRun?.takeIf { it.exId == exercise.localId },
+                typedTimedSetIds = typedTimedSetIds,
+                staticTimedElapsedSec = staticTimedElapsedSec,
+                swipeGroup = swipeGroup,
+                onInputFocusChanged = onInputFocusChanged,
+                onCycleSetTag = onCycleSetTag,
+                onUpdateSet = { si, s ->
+                    onMarkTimedTyped(s.localId)
+                    onUpdateSet(si, s)
+                },
+                onStartTimer = onStartTimedSet,
+                onResetTimer = onResetTimedSet,
+                onStopTimer = onStopTimedSet,
+                onToggleSetDone = onToggleSetDone,
+                onAddSet = onAddSet,
+                onDeleteSet = onDeleteSet
+            )
         } else {
             // 列头：组 / 上次 / kg(lb) / 次 / ✓
             Row(
@@ -1736,6 +1864,455 @@ private fun SetValueCell(
                     maxLines = 1,
                     style = TextStyle(fontFeatureSettings = "tnum")
                 )
+            }
+        }
+    }
+}
+
+/**
+ * 计时动作组表与大圆环计时器（对照 6-log-new.jpg 中图与 iOS TimedSetsView）：
+ * - 计时中上方展开圆环、大数字、目标、「重来」「停，记下来」，到目标震动一次继续往上计
+ * - 每组右边：没做 = 播放（除非用户亲手输过秒数才显示勾选），计时中 = 停止，做完 = 绿色 ✓
+ * - 秒数存在 SetRow.r，显示「1:00」，差值写「+5 秒」
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TimedSetsSection(
+    exercise: Exercise,
+    prevSets: List<SetRow>?,
+    inLb: Boolean,
+    activeSetId: String?,
+    activeTimedRun: ActiveTimedRun?,
+    typedTimedSetIds: Set<String>,
+    staticTimedElapsedSec: Int? = null,
+    swipeGroup: SwipeGroupState,
+    onInputFocusChanged: (Boolean) -> Unit,
+    onCycleSetTag: (Int) -> Unit,
+    onUpdateSet: (Int, SetRow) -> Unit,
+    onStartTimer: (String, Int) -> Unit,
+    onResetTimer: () -> Unit,
+    onStopTimer: () -> Unit,
+    onToggleSetDone: (String) -> Unit,
+    onAddSet: () -> Unit,
+    onDeleteSet: (String) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val p = LocalXtPalette.current
+    val isZh = LocalIsChinese.current
+    val view = LocalView.current
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (activeTimedRun != null) {
+            TimedRingCard(
+                run = activeTimedRun,
+                staticElapsedSec = staticTimedElapsedSec,
+                onReset = onResetTimer,
+                onStop = onStopTimer
+            )
+        }
+
+        // 列头：组 / 上次 / 时长 / 操作
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = if (isZh) "组" else "Set",
+                color = cs.onSurfaceVariant,
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.width(40.dp)
+            )
+            Text(
+                text = if (isZh) "上次" else "Prev",
+                color = cs.onSurfaceVariant,
+                fontSize = 12.sp,
+                textAlign = TextAlign.Start,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = if (isZh) "时长 (秒)" else "Duration",
+                color = cs.onSurfaceVariant,
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.width(104.dp)
+            )
+            Spacer(Modifier.width(48.dp))
+        }
+
+        exercise.sets.forEachIndexed { si, set ->
+            key(set.localId) {
+                val prevSet = ProgressJudge.alignedPrevious(si, exercise.sets, prevSets)
+                val isTagged = set.normalizedTag != null
+                val isChecked = set.isDone
+                val isRunningThis = activeTimedRun?.setId == set.localId
+                val isActive = set.localId == activeSetId || isRunningThis
+                val setLabel = SetRow.displayLabel(si, exercise.sets)
+                val targetSec = TimedExercise.resolvedTargetSeconds(si, exercise.sets, prevSet)
+                val timedDelta = if (isChecked && !isTagged) TimedExercise.setDelta(set, prevSet, isZh) else null
+                val showsCheck = TimedExercise.showsCheckInsteadOfPlay(set, isRunningThis, typedTimedSetIds)
+                var showRowMenu by remember { mutableStateOf(false) }
+
+                var liveElapsed by remember(activeTimedRun?.startedWallMs, activeTimedRun?.setId, isRunningThis, staticTimedElapsedSec) {
+                    mutableIntStateOf(
+                        staticTimedElapsedSec ?: if (isRunningThis && activeTimedRun != null) activeTimedRun.elapsedSeconds() else 0
+                    )
+                }
+                LaunchedEffect(isRunningThis, activeTimedRun?.startedWallMs, staticTimedElapsedSec) {
+                    if (staticTimedElapsedSec != null || !isRunningThis || activeTimedRun == null) return@LaunchedEffect
+                    while (true) {
+                        liveElapsed = activeTimedRun.elapsedSeconds()
+                        delay(250L)
+                    }
+                }
+
+                val rowBg = when {
+                    isChecked -> ProgressColors.up.copy(alpha = if (p.isDark) 0.14f else 0.10f)
+                    isRunningThis -> cs.primary.copy(alpha = if (p.isDark) 0.14f else 0.08f)
+                    else -> Color.Transparent
+                }
+                val rowBorderMod = if (isActive) {
+                    Modifier.border(1.5.dp, cs.primary, RoundedCornerShape(14.dp))
+                } else Modifier
+
+                SwipeToDeleteRow(
+                    rowId = set.localId,
+                    groupState = swipeGroup,
+                    enabled = exercise.sets.size > 1 && !isRunningThis,
+                    deleteActionLabel = if (isZh) "删除这组" else "Delete set",
+                    shape = RoundedCornerShape(14.dp),
+                    onDelete = { onDeleteSet(set.localId) },
+                    modifier = Modifier.padding(vertical = 2.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(rowBg)
+                            .then(rowBorderMod)
+                            .alpha(if (isTagged) 0.62f else 1f)
+                            .padding(horizontal = 2.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        // 组号列
+                        Box(
+                            modifier = Modifier
+                                .width(40.dp)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .combinedClickable(
+                                    onClick = { onCycleSetTag(si) },
+                                    onLongClick = {
+                                        if (exercise.sets.size > 1 && !isRunningThis) {
+                                            Haptics.tap(view)
+                                            showRowMenu = true
+                                        }
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val tagColor = when (set.normalizedTag) {
+                                "W" -> Color(0xFFFF9500)
+                                "D" -> Color(0xFFAF52DE)
+                                else -> if (isActive) cs.primary else cs.onSurfaceVariant
+                            }
+                            Text(
+                                text = setLabel,
+                                color = tagColor,
+                                fontSize = 14.sp,
+                                fontWeight = if (isTagged || isActive) FontWeight.Bold else FontWeight.SemiBold,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+                            DropdownMenu(expanded = showRowMenu, onDismissRequest = { showRowMenu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text(if (isZh) "删除这组" else "Delete Set", color = cs.error) },
+                                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = cs.error) },
+                                    onClick = {
+                                        showRowMenu = false
+                                        onDeleteSet(set.localId)
+                                    }
+                                )
+                            }
+                        }
+
+                        // 上次列
+                        Text(
+                            text = prevSet?.let { TimedExercise.setLabel(it, inLb) } ?: "—",
+                            color = cs.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                            style = TextStyle(fontFeatureSettings = "tnum")
+                        )
+
+                        // 时长列（计时中显示实时 mm:ss；完成后显示 mm:ss + 差值；未完成可手动输入秒数）
+                        if (isRunningThis) {
+                            Column(
+                                modifier = Modifier.width(104.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = TimedExercise.text(liveElapsed),
+                                    color = cs.primary,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    style = TextStyle(fontFeatureSettings = "tnum")
+                                )
+                                Text(
+                                    text = if (isZh) "目标 ${TimedExercise.text(targetSec)}" else "Goal ${TimedExercise.text(targetSec)}",
+                                    color = cs.onSurfaceVariant,
+                                    fontSize = 12.sp,
+                                    style = TextStyle(fontFeatureSettings = "tnum")
+                                )
+                            }
+                        } else if (isChecked && TimedExercise.seconds(set) > 0.0) {
+                            Column(
+                                modifier = Modifier.width(104.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = TimedExercise.text(TimedExercise.seconds(set)),
+                                    color = cs.onSurface,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    style = TextStyle(fontFeatureSettings = "tnum")
+                                )
+                                Box(modifier = Modifier.height(16.dp), contentAlignment = Alignment.Center) {
+                                    if (timedDelta != null) {
+                                        Text(
+                                            text = timedDelta.first,
+                                            color = ProgressColors.trendColor(timedDelta.second, p.isDark, cs.onSurfaceVariant),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            style = TextStyle(fontFeatureSettings = "tnum")
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            SetValueCell(
+                                value = set.r,
+                                placeholder = TimedExercise.text(targetSec),
+                                deltaText = "",
+                                deltaColor = cs.onSurfaceVariant,
+                                isChecked = false,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                                onValueChange = { raw ->
+                                    val digits = raw.filter { it.isDigit() }.take(4)
+                                    onUpdateSet(si, set.copy(r = digits))
+                                },
+                                onDone = {
+                                    if (TimedExercise.seconds(set) > 0.0) {
+                                        onToggleSetDone(set.localId)
+                                    }
+                                },
+                                onFocusChanged = onInputFocusChanged,
+                                modifier = Modifier.width(104.dp)
+                            )
+                        }
+
+                        // 右边操作按钮（48dp × 48dp）：计时中 = 停止，已打勾 = 绿色 ✓，亲手输过秒数 = 勾选框，其余 = 播放 ▶
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    when {
+                                        isRunningThis -> onStopTimer()
+                                        isChecked -> onToggleSetDone(set.localId)
+                                        showsCheck -> onToggleSetDone(set.localId)
+                                        else -> onStartTimer(set.localId, targetSec)
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            when {
+                                isRunningThis -> Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .background(ProgressColors.down),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Stop,
+                                        contentDescription = if (isZh) "停，记下来" else "Stop and save",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                isChecked -> Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(ProgressColors.up),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Check,
+                                        contentDescription = if (isZh) "已完成" else "Completed",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                showsCheck -> Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(cs.surfaceContainerHighest.copy(alpha = 0.7f))
+                                        .border(1.dp, cs.primary, RoundedCornerShape(9.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Check,
+                                        contentDescription = if (isZh) "完成这组" else "Complete set",
+                                        tint = cs.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                else -> Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .background(cs.primary.copy(alpha = if (p.isDark) 0.22f else 0.14f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.PlayArrow,
+                                        contentDescription = if (isZh) "开始计时" else "Start timer",
+                                        tint = cs.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        PixelTonalButton(
+            text = if (isZh) "加一组" else "Add Set",
+            icon = Icons.Rounded.Add,
+            height = 38.dp,
+            onClick = onAddSet
+        )
+    }
+}
+
+/** 计时中圆环大卡：200dp 圆环 + 大数字 + 目标 + 「重来」「停，记下来」，到目标震动一次继续往上计 */
+@Composable
+private fun TimedRingCard(
+    run: ActiveTimedRun,
+    staticElapsedSec: Int? = null,
+    onReset: () -> Unit,
+    onStop: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val isZh = LocalIsChinese.current
+    val view = LocalView.current
+
+    var elapsedSec by remember(run.startedWallMs, run.setId, staticElapsedSec) {
+        mutableIntStateOf(staticElapsedSec ?: run.elapsedSeconds())
+    }
+    var targetVibrated by remember(run.startedWallMs, run.setId) { mutableStateOf(false) }
+
+    LaunchedEffect(run.startedWallMs, run.setId, staticElapsedSec) {
+        if (staticElapsedSec != null) return@LaunchedEffect
+        while (true) {
+            elapsedSec = run.elapsedSeconds()
+            delay(200L)
+        }
+    }
+
+    val target = run.targetSec.coerceAtLeast(1)
+    val reached = elapsedSec >= target
+    LaunchedEffect(reached, run.startedWallMs) {
+        if (reached && !targetVibrated) {
+            targetVibrated = true
+            Haptics.success(view)
+        }
+    }
+
+    val progress = (elapsedSec.toFloat() / target.toFloat()).coerceIn(0.01f, 1f)
+    val trackColor = cs.onSurface.copy(alpha = 0.10f)
+    val ringColor = if (reached) ProgressColors.up else cs.primary
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(cs.surfaceContainerHighest.copy(alpha = 0.55f))
+            .padding(vertical = 16.dp, horizontal = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Box(
+            modifier = Modifier.size(188.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val stroke = Stroke(width = 10.dp.toPx(), cap = StrokeCap.Round)
+                drawArc(
+                    color = trackColor,
+                    startAngle = 0f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    style = stroke
+                )
+                drawArc(
+                    color = ringColor,
+                    startAngle = -90f,
+                    sweepAngle = 360f * progress,
+                    useCenter = false,
+                    style = stroke
+                )
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = TimedExercise.text(elapsedSec),
+                    color = cs.onSurface,
+                    fontSize = 44.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+                Text(
+                    text = if (isZh) "目标 ${TimedExercise.text(target)}" else "Goal ${TimedExercise.text(target)}",
+                    color = if (reached) ProgressColors.up else cs.onSurfaceVariant,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedButton(
+                onClick = onReset,
+                shape = CircleShape,
+                modifier = Modifier
+                    .weight(0.9f)
+                    .height(48.dp)
+            ) {
+                Text(if (isZh) "重来" else "Reset", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Button(
+                onClick = onStop,
+                shape = CircleShape,
+                modifier = Modifier
+                    .weight(1.5f)
+                    .height(48.dp)
+            ) {
+                Text(if (isZh) "停，记下来" else "Stop & Save", fontSize = 15.sp, fontWeight = FontWeight.Bold)
             }
         }
     }

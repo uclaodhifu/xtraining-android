@@ -11,8 +11,10 @@ import com.kaigreen.xtraining.MainActivity
 import com.kaigreen.xtraining.data.ActiveWorkoutRepository
 import com.kaigreen.xtraining.data.AppDatabase
 import com.kaigreen.xtraining.data.SettingsStore
+import com.kaigreen.xtraining.data.TimedExercise
 import com.kaigreen.xtraining.data.toModel
 import com.kaigreen.xtraining.model.Day
+import com.kaigreen.xtraining.model.Exercise
 import com.kaigreen.xtraining.model.SetRow
 import com.kaigreen.xtraining.model.WU
 import com.kaigreen.xtraining.ui.log.EntryFlowLogic
@@ -27,6 +29,10 @@ data class RestTimerState(
     val running: Boolean = false,
     val inSet: Boolean = false,
     val inSetSinceMs: Long = 0L,
+    val timedRunning: Boolean = false,
+    val timedStartedAtMs: Long = 0L,
+    val timedTargetSec: Int = 60,
+    val timedExerciseName: String = "",
     val totalSec: Int = 90,
     val remainingSec: Int = 0,
     val exerciseName: String = "",
@@ -48,7 +54,7 @@ data class RestTimerState(
     val urgent: Boolean get() = running && remainingSec in 1..10
     val progress: Float get() = if (totalSec <= 0) 0f else (remainingSec.toFloat() / totalSec.toFloat()).coerceIn(0f, 1f)
     val formatted: String get() = String.format(Locale.US, "%d:%02d", remainingSec / 60, remainingSec % 60)
-    val active: Boolean get() = running || inSet
+    val active: Boolean get() = running || inSet || timedRunning
 
     fun nextInfo(): EntryFlowLogic.NextRestInfo = EntryFlowLogic.NextRestInfo(
         nextExerciseId = nextExerciseId,
@@ -142,6 +148,15 @@ class RestTimerService : Service() {
             }
             ACTION_COMPLETE_SET -> {
                 handleCompleteSetFromNotification()
+            }
+            ACTION_START_TIMED -> {
+                val exName = intent.getStringExtra(EXTRA_EXERCISE) ?: ""
+                val targetSec = intent.getIntExtra(EXTRA_SECONDS, 60).coerceAtLeast(1)
+                val startedAtMs = intent.getLongExtra(EXTRA_TIMED_STARTED_MS, System.currentTimeMillis())
+                beginTimedSetNotification(exName, targetSec, startedAtMs)
+            }
+            ACTION_STOP_TIMED_SET -> {
+                handleStopTimedSetFromNotification()
             }
             ACTION_END_SESSION -> {
                 endSessionAndStop()
@@ -310,8 +325,85 @@ class RestTimerService : Service() {
         }
     }
 
+    private fun beginTimedSetNotification(exName: String, targetSec: Int, startedAtMs: Long) {
+        tickJob?.cancel()
+        releaseWakeLock()
+        val st = RestTimerState(
+            running = false,
+            inSet = false,
+            timedRunning = true,
+            timedStartedAtMs = startedAtMs,
+            timedTargetSec = targetSec,
+            timedExerciseName = exName,
+            exerciseName = exName,
+            displayExercise = exName,
+            fromTrigger = true
+        )
+        _state.value = st
+        scheduleInactivityTimeout()
+        runCatching { startForeground(NOTIF_ONGOING_ID, buildNotification(st)) }
+    }
+
+    private fun handleStopTimedSetFromNotification() {
+        scope.launch {
+            val completed = withContext(Dispatchers.IO) {
+                val repo = ActiveWorkoutRepository.get(applicationContext)
+                val db = AppDatabase.get(applicationContext)
+                val allWorkouts = runCatching { db.dao().getAllWorkouts().mapNotNull { it.toModel() } }
+                    .getOrDefault(emptyList())
+                val today = Day.today
+                val customPartMap = SettingsStore.readCustomPartMap(applicationContext)
+                val timedMap = SettingsStore.readTimedMap(applicationContext)
+                val globalLb = SettingsStore.readGlobalLb(applicationContext)
+                val perEx = SettingsStore.readPerExerciseUnit(applicationContext)
+                val exUnits = SettingsStore.readExerciseUnits(applicationContext)
+                val isZh = Locale.getDefault().language.startsWith("zh")
+                val historyLookup: (String) -> List<SetRow>? = { name ->
+                    allWorkouts.firstOrNull { w ->
+                        w.date < today && w.exercises.any { it.name == name && it.sets.isNotEmpty() }
+                    }?.exercises?.firstOrNull { it.name == name && it.sets.isNotEmpty() }?.sets
+                }
+                repo.stopTimedRunAndComplete(
+                    today = today,
+                    customPartMap = customPartMap,
+                    historyPrevSets = historyLookup,
+                    isLbFor = { exName -> WU.isLbForExercise(exName, globalLb, perEx, exUnits) },
+                    timedFormatter = buildTimedFormatter(customPartMap, timedMap, historyLookup, isZh)
+                )
+            } ?: return@launch
+
+            val presetSec = SettingsStore.readRestPresetSec(applicationContext)
+            beginTimer(
+                sec = presetSec,
+                exercise = completed.completedExerciseName,
+                fromTrigger = true,
+                nextInfo = completed.nextInfo,
+                pendingSetId = null
+            )
+        }
+    }
+
+    private fun buildTimedFormatter(
+        customPartMap: Map<String, String>,
+        timedMap: Map<String, Boolean>,
+        historyLookup: (String) -> List<SetRow>?,
+        isZh: Boolean
+    ): (Exercise, Int, EntryFlowLogic.ResolvedSetTarget) -> String? = { ex, si, resolved ->
+        if (!TimedExercise.isTimed(ex.name, timedMap, customPartMap)) {
+            null
+        } else {
+            val prevSet = com.kaigreen.xtraining.data.ProgressJudge.alignedPrevious(si, ex.sets, historyLookup(ex.name))
+            val sec = TimedExercise.resolvedTargetSeconds(si, ex.sets, prevSet)
+            TimedExercise.restDisplay(sec, resolved.weightDisplay, isZh)
+        }
+    }
+
     private fun handleCompleteSetFromNotification() {
         val cur = _state.value
+        if (cur.timedRunning) {
+            handleStopTimedSetFromNotification()
+            return
+        }
         if (cur.allSetsDone) return
         scope.launch {
             val completed = withContext(Dispatchers.IO) {
@@ -321,9 +413,11 @@ class RestTimerService : Service() {
                     .getOrDefault(emptyList())
                 val today = Day.today
                 val customPartMap = SettingsStore.readCustomPartMap(applicationContext)
+                val timedMap = SettingsStore.readTimedMap(applicationContext)
                 val globalLb = SettingsStore.readGlobalLb(applicationContext)
                 val perEx = SettingsStore.readPerExerciseUnit(applicationContext)
                 val exUnits = SettingsStore.readExerciseUnits(applicationContext)
+                val isZh = Locale.getDefault().language.startsWith("zh")
                 val historyLookup: (String) -> List<SetRow>? = { name ->
                     allWorkouts.firstOrNull { w ->
                         w.date < today && w.exercises.any { it.name == name && it.sets.isNotEmpty() }
@@ -338,7 +432,9 @@ class RestTimerService : Service() {
                     today = today,
                     customPartMap = customPartMap,
                     historyPrevSets = historyLookup,
-                    isLbFor = { exName -> WU.isLbForExercise(exName, globalLb, perEx, exUnits) }
+                    isLbFor = { exName -> WU.isLbForExercise(exName, globalLb, perEx, exUnits) },
+                    isTimedExercise = { exName -> TimedExercise.isTimed(exName, timedMap, customPartMap) },
+                    timedFormatter = buildTimedFormatter(customPartMap, timedMap, historyLookup, isZh)
                 )
             } ?: return@launch
 
@@ -392,7 +488,23 @@ class RestTimerService : Service() {
         val targetLine = nextInfo.targetLine(isZh)
         val badge = nextInfo.setBadgeText(isZh)
 
-        if (st.running) {
+        if (st.timedRunning) {
+            val exName = st.timedExerciseName.ifBlank { exTitle }
+            val title = if (isZh) "计时中 · $exName" else "Timing · $exName"
+            val body = if (isZh) "目标 ${TimedExercise.text(st.timedTargetSec)}" else "Goal ${TimedExercise.text(st.timedTargetSec)}"
+            val stopTimedIntent = PendingIntent.getService(
+                this, 4,
+                Intent(this, RestTimerService::class.java).setAction(ACTION_STOP_TIMED_SET),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder
+                .setContentTitle(title)
+                .setContentText(body)
+                .setUsesChronometer(true)
+                .setChronometerCountDown(false)
+                .setWhen(if (st.timedStartedAtMs > 0L) st.timedStartedAtMs else System.currentTimeMillis())
+                .addAction(0, if (isZh) "停，记下来" else "Stop & Save", stopTimedIntent)
+        } else if (st.running) {
             val title = when {
                 st.allSetsDone -> if (isZh) "休息中 · 都练完了" else "Resting · All sets done"
                 exTitle.isNotBlank() && badge.isNotEmpty() ->
@@ -479,9 +591,12 @@ class RestTimerService : Service() {
         const val ACTION_UPDATE_NEXT = "com.kaigreen.xtraining.REST_UPDATE_NEXT"
         const val ACTION_STOP = "com.kaigreen.xtraining.REST_STOP"
         const val ACTION_COMPLETE_SET = "com.kaigreen.xtraining.REST_COMPLETE_SET"
+        const val ACTION_START_TIMED = "com.kaigreen.xtraining.TIMED_START"
+        const val ACTION_STOP_TIMED_SET = "com.kaigreen.xtraining.TIMED_STOP_SAVE"
         const val ACTION_END_SESSION = "com.kaigreen.xtraining.REST_END_SESSION"
 
         const val EXTRA_SECONDS = "seconds"
+        const val EXTRA_TIMED_STARTED_MS = "timed_started_ms"
         const val EXTRA_EXERCISE = "exercise"
         const val EXTRA_DELTA = "delta"
         const val EXTRA_FROM_TRIGGER = "from_trigger"
@@ -606,6 +721,32 @@ class RestTimerService : Service() {
                 action = ACTION_STOP
             }
             runCatching { context.startService(intent) }
+        }
+
+        fun startTimedSet(
+            context: Context,
+            exerciseName: String,
+            targetSec: Int,
+            startedAtMs: Long = System.currentTimeMillis()
+        ) {
+            val intent = Intent(context, RestTimerService::class.java).apply {
+                action = ACTION_START_TIMED
+                putExtra(EXTRA_EXERCISE, exerciseName)
+                putExtra(EXTRA_SECONDS, targetSec)
+                putExtra(EXTRA_TIMED_STARTED_MS, startedAtMs)
+            }
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+                .onFailure {
+                    _state.value = RestTimerState(
+                        timedRunning = true,
+                        timedStartedAtMs = startedAtMs,
+                        timedTargetSec = targetSec,
+                        timedExerciseName = exerciseName,
+                        exerciseName = exerciseName,
+                        displayExercise = exerciseName,
+                        fromTrigger = true
+                    )
+                }
         }
 
         /** 保存训练或清空草稿时调用：彻底关闭前台服务并移除常驻通知 */

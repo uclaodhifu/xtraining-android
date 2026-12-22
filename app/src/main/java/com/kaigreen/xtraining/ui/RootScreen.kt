@@ -25,6 +25,7 @@ import com.kaigreen.xtraining.ui.home.ManualSleepBottomSheet
 import com.kaigreen.xtraining.ui.home.XiaomiStepGuideDialog
 import com.kaigreen.xtraining.ui.hot.HotScreen
 import com.kaigreen.xtraining.ui.log.LogWorkoutBottomSheet
+import com.kaigreen.xtraining.ui.log.WorkoutSummaryOverlay
 import com.kaigreen.xtraining.ui.me.CycleEditorModal
 import com.kaigreen.xtraining.ui.me.MeScreen
 import com.kaigreen.xtraining.ui.progress.ProgressScreen
@@ -62,6 +63,15 @@ fun RootScreen(
     onDismissLogUndo: () -> Unit = {},
     onConsumeScrollToExercise: () -> Unit = {},
     onSetCustomPart: (String, String) -> Unit = { _, _ -> },
+    onStartTimedRun: (String, String, String, Int) -> Unit = { _, _, _, _ -> },
+    onResetTimedRun: () -> Unit = {},
+    onStopTimedRun: () -> Unit = {},
+    onSetTimedExercise: (String, Boolean) -> Unit = { _, _ -> },
+    onOpenReadOnlySummary: (Workout) -> Unit = {},
+    onReturnFromSummaryToEdit: () -> Unit = {},
+    onUpdateSummaryMood: (Int?) -> Unit = {},
+    onUpdateSummaryNote: (String) -> Unit = {},
+    onConfirmSummary: () -> Unit = {},
     onSetExerciseUnit: (String, Boolean) -> Unit,
     onSetPlateConfig: (String, PlateCfg?) -> Unit,
     onSetExerciseTarget: (String, Double?) -> Unit,
@@ -344,8 +354,8 @@ fun RootScreen(
         )
     }
 
-    // B2 从底部弹出的全屏记录训练面板
-    if (state.showLogSheet) {
+    // B2 从底部弹出的全屏记录训练面板（显示练完小结时暂让位给小结全屏页，点「返回修改」无缝回来）
+    if (state.showLogSheet && state.pendingSummary == null) {
         LogWorkoutBottomSheet(
             state = state,
             onDismiss = onDismissLogSheet,
@@ -359,6 +369,10 @@ fun RootScreen(
             onDismissLogUndo = onDismissLogUndo,
             onConsumeScrollToExercise = onConsumeScrollToExercise,
             onSetCustomPart = onSetCustomPart,
+            onStartTimedRun = onStartTimedRun,
+            onResetTimedRun = onResetTimedRun,
+            onStopTimedRun = onStopTimedRun,
+            onSetTimedExercise = onSetTimedExercise,
             onSetExerciseUnit = onSetExerciseUnit,
             onSetPlateConfig = onSetPlateConfig,
             onTriggerAutoRest = onTriggerAutoRest,
@@ -375,6 +389,22 @@ fun RootScreen(
             onShowToast = onShowToast,
             onReverseGeocodeCity = onReverseGeocodeCity,
             onRefreshGlobeIfNeeded = { onRefreshGlobe(false) }
+        )
+    }
+
+    // 练完小结全屏页（刚练完确认 或 首页只读查看，覆盖在记录面板之上）
+    state.pendingSummary?.let { pending ->
+        WorkoutSummaryOverlay(
+            summary = pending.summary,
+            mood = pending.mood,
+            note = pending.note,
+            globalLb = state.settings.globalLb,
+            readOnly = pending.readOnly,
+            customPartMap = state.settings.customPartMap,
+            onMoodChange = onUpdateSummaryMood,
+            onNoteChange = onUpdateSummaryNote,
+            onBack = onReturnFromSummaryToEdit,
+            onConfirm = onConfirmSummary
         )
     }
 

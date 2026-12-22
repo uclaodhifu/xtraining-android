@@ -210,8 +210,8 @@ private fun StrengthOverloadTab(
     var showChartMenu by remember { mutableStateOf(false) }
     var expandHistory by remember { mutableStateOf(false) }
 
-    val petals = remember(state.workouts, state.settings.customPartMap) {
-        OverloadEngine.monthlyPetals(state.workouts, Day.monthPrefix(state.today), state.settings.customPartMap)
+    val petals = remember(state.workouts, state.settings.customPartMap, state.settings.timedMap) {
+        OverloadEngine.monthlyPetals(state.workouts, Day.monthPrefix(state.today), state.settings.customPartMap, state.settings.timedMap)
     }
     val summaries = remember(state.workouts, selectedPart, state.settings) {
         OverloadEngine.summariesForPart(
@@ -222,7 +222,8 @@ private fun StrengthOverloadTab(
             exerciseUnits = state.settings.exerciseUnits,
             customPartMap = state.settings.customPartMap,
             cycle = state.settings.cycle,
-            exerciseTargets = state.settings.exerciseTargets
+            exerciseTargets = state.settings.exerciseTargets,
+            timedMap = state.settings.timedMap
         )
     }
     val activeSummary = remember(summaries, selectedExName) {

@@ -250,9 +250,17 @@ data class Workout(
 
     val cardioMin: Double get() = cardioMin(emptyMap())
 
-    /** 总容量（按内部 kg × reps 计算） */
+    /** 总容量（按内部 kg × reps 计算；自动跳过有氧与计时动作） */
+    fun volume(
+        customPartMap: Map<String, String> = emptyMap(),
+        timedMap: Map<String, Boolean> = emptyMap()
+    ): Double = exercises
+        .filter { !it.isCardio(customPartMap) && !com.kaigreen.xtraining.data.TimedExercise.isTimed(it.name, timedMap, customPartMap) }
+        .flatMap { it.sets }
+        .sumOf { it.weight * it.reps }
+
     val volume: Double
-        get() = exercises.flatMap { it.sets }.sumOf { it.weight * it.reps }
+        get() = volume(emptyMap(), emptyMap())
 
     fun displayTitle(isChinese: Boolean): String {
         if (title.isNotBlank()) return title

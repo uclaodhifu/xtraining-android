@@ -30,7 +30,9 @@ import com.kaigreen.xtraining.data.HealthConnectionState
 import com.kaigreen.xtraining.data.OverloadEngine
 import com.kaigreen.xtraining.data.ProgressColors
 import com.kaigreen.xtraining.data.ProgressJudge
+import com.kaigreen.xtraining.data.ProgressVerdict
 import com.kaigreen.xtraining.data.SleepNight
+import com.kaigreen.xtraining.data.TimedExercise
 import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.ui.UiState
 import com.kaigreen.xtraining.ui.globe.GlobeHomeCard
@@ -563,14 +565,37 @@ private fun TodayTrainingSection(
             shown.forEachIndexed { idx, ex ->
                 if (idx > 0) GlassDivider(modifier = Modifier.padding(vertical = 12.dp))
                 val isCardio = ex.isCardio(state.settings.customPartMap)
+                val isTimed = TimedExercise.isTimed(ex.name, state.settings.timedMap, state.settings.customPartMap)
                 val inLb = state.isLbFor(ex.name)
-                val delta = if (isCardio) null else ProgressJudge.deltaDisplay(
-                    today = ex.sets,
-                    previous = state.previousSets(ex.name, state.today),
-                    allTimeBestBeforeToday = state.allTimeBestBefore(ex.name, state.today),
-                    inLb = inLb,
-                    isChinese = isZh
-                )
+                val delta: Pair<String, ProgressVerdict>? = when {
+                    isCardio -> null
+                    isTimed -> {
+                        val prevSets = state.previousSets(ex.name, state.today)
+                        val histBestSec = state.workouts
+                            .filter { it.date < state.today }
+                            .flatMap { it.exercises }
+                            .filter { it.name == ex.name }
+                            .map { TimedExercise.bestSeconds(it.sets) }
+                            .filter { it > 0.0 }
+                            .maxOrNull()
+                        TimedExercise.deltaDisplay(ex.sets, prevSets, histBestSec, isZh)?.let { d ->
+                            val v = when (d.trend) {
+                                Trend.UP -> ProgressVerdict.UP
+                                Trend.DOWN -> ProgressVerdict.DOWN
+                                Trend.SAME -> ProgressVerdict.SAME
+                                Trend.NONE -> ProgressVerdict.NONE
+                            }
+                            d.text to v
+                        }
+                    }
+                    else -> ProgressJudge.deltaDisplay(
+                        today = ex.sets,
+                        previous = state.previousSets(ex.name, state.today),
+                        allTimeBestBeforeToday = state.allTimeBestBefore(ex.name, state.today),
+                        inLb = inLb,
+                        isChinese = isZh
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -587,7 +612,7 @@ private fun TodayTrainingSection(
                         )
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            text = WU.setsSummary(ex, inLb, isZh, state.settings.customPartMap),
+                            text = WU.setsSummary(ex, inLb, isZh, state.settings.customPartMap, state.settings.timedMap),
                             color = cs.onSurfaceVariant,
                             fontSize = 13.sp,
                             style = TextStyle(fontFeatureSettings = "tnum"),

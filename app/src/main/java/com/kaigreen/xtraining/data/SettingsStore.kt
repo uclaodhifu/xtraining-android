@@ -68,6 +68,7 @@ data class UserSettings(
     val prPinned: String? = null,
     val plateConfigs: Map<String, PlateCfg> = emptyMap(),
     val exerciseTargets: Map<String, Double> = emptyMap(),
+    val timedMap: Map<String, Boolean> = emptyMap(),
     val xiaomiStepTipShown: Boolean = false
 )
 
@@ -102,6 +103,7 @@ class SettingsStore(private val context: Context) {
         val PR_PINNED = stringPreferencesKey("xt.prPinned")
         val PLATE_CFG = stringPreferencesKey("xt.plateCfg")
         val TARGETS = stringPreferencesKey("xt.targets")
+        val TIMED_MAP = stringPreferencesKey("xt.timedMap")
         val XIAOMI_TIP_SHOWN = booleanPreferencesKey("xt.xiaomiStepTipShown")
     }
 
@@ -134,6 +136,10 @@ class SettingsStore(private val context: Context) {
             runCatching { json.decodeFromString<Map<String, Double>>(it) }.getOrNull()
         } ?: emptyMap()
 
+        val timedMap = p[Keys.TIMED_MAP]?.let {
+            runCatching { json.decodeFromString<Map<String, Boolean>>(it) }.getOrNull()
+        } ?: emptyMap()
+
         UserSettings(
             nickname = p[Keys.NICKNAME] ?: "",
             avatarUri = p[Keys.AVATAR_URI]?.takeIf { it.isNotBlank() },
@@ -163,6 +169,7 @@ class SettingsStore(private val context: Context) {
             prPinned = p[Keys.PR_PINNED]?.takeIf { it.isNotBlank() },
             plateConfigs = plateCfgs,
             exerciseTargets = targets,
+            timedMap = timedMap,
             xiaomiStepTipShown = p[Keys.XIAOMI_TIP_SHOWN] ?: false
         )
     }
@@ -324,6 +331,24 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun setTimedExercise(exerciseName: String, timed: Boolean) {
+        context.settingsDataStore.edit { p ->
+            val map = p[Keys.TIMED_MAP]?.let {
+                runCatching { json.decodeFromString<Map<String, Boolean>>(it) }.getOrNull()
+            }?.toMutableMap() ?: mutableMapOf()
+            map[exerciseName] = timed
+            val encoded = json.encodeToString(map)
+            serviceMirrorPrefs.edit().putString("timedMap", encoded).apply()
+            p[Keys.TIMED_MAP] = encoded
+        }
+    }
+
+    suspend fun setTimedMap(map: Map<String, Boolean>) {
+        val encoded = json.encodeToString(map)
+        serviceMirrorPrefs.edit().putString("timedMap", encoded).apply()
+        context.settingsDataStore.edit { it[Keys.TIMED_MAP] = encoded }
+    }
+
     suspend fun markXiaomiStepTipShown() {
         context.settingsDataStore.edit { it[Keys.XIAOMI_TIP_SHOWN] = true }
     }
@@ -366,6 +391,13 @@ class SettingsStore(private val context: Context) {
             val raw = context.applicationContext.getSharedPreferences(SERVICE_MIRROR_PREFS, Context.MODE_PRIVATE)
                 .getString("customPartMap", null) ?: return emptyMap()
             return runCatching { Json { ignoreUnknownKeys = true }.decodeFromString<Map<String, String>>(raw) }
+                .getOrDefault(emptyMap())
+        }
+
+        fun readTimedMap(context: Context): Map<String, Boolean> {
+            val raw = context.applicationContext.getSharedPreferences(SERVICE_MIRROR_PREFS, Context.MODE_PRIVATE)
+                .getString("timedMap", null) ?: return emptyMap()
+            return runCatching { Json { ignoreUnknownKeys = true }.decodeFromString<Map<String, Boolean>>(raw) }
                 .getOrDefault(emptyMap())
         }
     }
