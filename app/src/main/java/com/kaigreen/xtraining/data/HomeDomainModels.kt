@@ -409,14 +409,7 @@ object HomeTodo {
         val allDone: Boolean get() = totalCount > 0 && items.isEmpty()
     }
 
-    private fun defaultSlotMinutes(slot: SupplementSlot): Int = when (slot) {
-        SupplementSlot.breakfast -> 7 * 60
-        SupplementSlot.lunch -> 12 * 60
-        SupplementSlot.dinner -> 18 * 60
-        SupplementSlot.preWorkout -> 15 * 60
-        SupplementSlot.postWorkout -> 0
-        SupplementSlot.bedtime -> 21 * 60
-    }
+    private fun defaultSlotMinutes(slot: SupplementSlot): Int = slot.defaultMinutes ?: 0
 
     fun evaluate(
         phase: HomePhase,
@@ -449,7 +442,7 @@ object HomeTodo {
                 totalCount++
                 continue
             }
-            val slotLabel = if (isChinese) s.slot.zhLabel else s.slot.enLabel
+            val slotLabel = s.slot.label(isChinese)
             val detail = "$slotLabel · ${WU.fmtNum(s.dose)} ${s.perServing}"
             if (s.slot == SupplementSlot.postWorkout) {
                 totalCount++
