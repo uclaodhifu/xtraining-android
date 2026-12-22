@@ -15,6 +15,7 @@ import com.kaigreen.xtraining.data.AppSkin
 import com.kaigreen.xtraining.data.AppearanceMode
 import com.kaigreen.xtraining.data.BarcodeLookupResult
 import com.kaigreen.xtraining.data.HealthConnectionState
+import com.kaigreen.xtraining.data.globe.PreciseLocationResult
 import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.ui.diet.DietScreen
 import com.kaigreen.xtraining.ui.globe.*
@@ -105,6 +106,8 @@ fun RootScreen(
     onAgreeCommunityGuidelines: () -> Unit = {},
     onSetLifterChar: (LifterChar) -> Unit = {},
     onRequestLocationPermission: () -> Unit = {},
+    onRequestFineLocationPermission: ((Boolean) -> Unit) -> Unit = {},
+    onFetchFreshPreciseLocation: suspend () -> PreciseLocationResult = { PreciseLocationResult.NeedsFinePermission },
     onReverseGeocodeCity: suspend (Double, Double) -> String = { _, _ -> "" },
     onRequestPickGymPhotoGallery: (String) -> Unit = {},
     onRequestTakeGymPhotoCamera: (String) -> Unit = {},
@@ -178,6 +181,9 @@ fun RootScreen(
                     onRequestPickPhotoFromGallery = onRequestPickGymPhotoGallery,
                     onRequestTakePhotoWithCamera = onRequestTakeGymPhotoCamera,
                     onRequestLocationPermission = onRequestLocationPermission,
+                    onRequestFineLocationPermission = onRequestFineLocationPermission,
+                    onFetchFreshPreciseLocation = onFetchFreshPreciseLocation,
+                    onOpenAppSettings = onOpenAppSettings,
                     onFixGymLocation = onFixGymLocation,
                     onSubmitReport = onSubmitUgcReport,
                     onBlockUser = onBlockUgcUser,
@@ -346,6 +352,10 @@ fun RootScreen(
             onSetGlobePublic = onSetGlobePublic,
             onAgreeCommunityGuidelines = onAgreeCommunityGuidelines,
             onRequestLocationPermission = onRequestLocationPermission,
+            onRequestFineLocationPermission = onRequestFineLocationPermission,
+            onFetchFreshPreciseLocation = onFetchFreshPreciseLocation,
+            onOpenAppSettings = onOpenAppSettings,
+            onShowToast = onShowToast,
             onReverseGeocodeCity = onReverseGeocodeCity,
             onRefreshGlobeIfNeeded = { onRefreshGlobe(false) }
         )

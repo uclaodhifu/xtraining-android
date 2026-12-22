@@ -99,6 +99,7 @@ object BackupCodec {
     }
 
     private fun encodeSetRow(s: SetRow): JsonObject = buildJsonObject {
+        s.done?.let { put("done", JsonPrimitive(it)) }
         s.inkR?.let { put("inkR", JsonPrimitive(it)) }
         s.inkW?.let { put("inkW", JsonPrimitive(it)) }
         if (s.min.isNotEmpty()) {
@@ -108,6 +109,7 @@ object BackupCodec {
             put("p", buildJsonArray { plates.forEach { add(JsonPrimitive(it)) } })
         }
         put("r", JsonPrimitive(s.r))
+        s.tag?.takeIf { it.isNotBlank() }?.let { put("tag", JsonPrimitive(it)) }
         put("w", JsonPrimitive(s.w))
     }
 
@@ -296,7 +298,9 @@ object BackupCodec {
         val p = (obj["p"] as? JsonArray)?.mapNotNull { flexDouble(it)?.toInt() }
         val inkW = obj["inkW"]?.let { flex(it).takeIf { s -> s.isNotEmpty() } }
         val inkR = obj["inkR"]?.let { flex(it).takeIf { s -> s.isNotEmpty() } }
-        return SetRow(w = w, r = r, min = min, p = p, inkW = inkW, inkR = inkR)
+        val done = flexBoolean(obj["done"])
+        val tag = obj["tag"]?.let { flex(it).trim().takeIf { s -> s.isNotEmpty() } }
+        return SetRow(w = w, r = r, min = min, p = p, inkW = inkW, inkR = inkR, done = done, tag = tag)
     }
 
     private fun decodeWeightLenient(obj: JsonObject): WeightRow {
@@ -319,6 +323,17 @@ object BackupCodec {
         val prim = element as? JsonPrimitive ?: return null
         if (prim is JsonNull) return null
         return prim.content.trim().toDoubleOrNull()
+    }
+
+    private fun flexBoolean(element: JsonElement?): Boolean? {
+        val prim = element as? JsonPrimitive ?: return null
+        if (prim is JsonNull) return null
+        prim.booleanOrNull?.let { return it }
+        return when (prim.content.trim().lowercase(Locale.US)) {
+            "true", "1" -> true
+            "false", "0" -> false
+            else -> null
+        }
     }
 
     /** 清洗历史拖拽误粘贴的 UUID 字符串 */

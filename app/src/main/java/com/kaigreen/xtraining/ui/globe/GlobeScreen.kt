@@ -69,6 +69,28 @@ private data class GlobeFocusCity(
 )
 
 /**
+ * 地球城市标签与健身房气泡/像素小人避让几何（与 136x144dp 标注框真实边界完全对齐，避免北京标签压到上海小人）
+ */
+object GlobeLabelAvoidance {
+    fun pinAvoidRect(
+        anchorX: Float,
+        anchorY: Float,
+        tall: Boolean,
+        densityPxPerDp: Float
+    ): Rect {
+        val halfW = (if (tall) 74f else 62f) * densityPxPerDp
+        val above = (if (tall) 126f else 72f) * densityPxPerDp
+        val below = 32f * densityPxPerDp
+        return Rect(
+            left = anchorX - halfW,
+            top = anchorY - above,
+            right = anchorX + halfW,
+            bottom = anchorY + below
+        )
+    }
+}
+
+/**
  * 打卡地球全屏页（固定深色主题，白天/夜间一致，对齐效果图 ④ 与 iOS GlobeScreen）：
  * - 单指拖动旋转 + 双指缩放（0.7 ~ 400 倍）；4 秒未碰且缩放 < 1.5 时自动慢转（系统减少动画时停止）
  * - 中文默认对准中国（106, 33, 2.2x），英文默认全球（40, 32, 1.05x），离开默认视角显示「回到默认视角」
@@ -144,6 +166,7 @@ fun GlobeScreen(
 
     BackHandler {
         when {
+            reportTarget != null -> reportTarget = null
             pickedPerson != null -> pickedPerson = null
             stackedGyms != null -> stackedGyms = null
             selectedGym != null -> selectedGym = null
@@ -263,18 +286,16 @@ fun GlobeScreen(
             .toSet()
     }
 
-    val pinAvoidW = with(density) { 104.dp.toPx() }
-    val pinAvoidTall = with(density) { 124.dp.toPx() }
-    val pinAvoidShort = with(density) { 80.dp.toPx() }
-    val pinOffsetY = with(density) { 30.dp.toPx() }
-
-    val avoidRects = remember(clusters, figureGymIds, pinAvoidW, pinAvoidTall, pinAvoidShort, pinOffsetY) {
+    val densityPxPerDp = with(density) { 1.dp.toPx() }
+    val avoidRects = remember(clusters, figureGymIds, densityPxPerDp) {
         clusters.map { c ->
             val tall = c.gyms.size > 1 || c.gyms[0].id in figureGymIds
-            val h = if (tall) pinAvoidTall else pinAvoidShort
-            val x = c.pt.x.toFloat()
-            val y = c.pt.y.toFloat() - pinOffsetY
-            Rect(x - pinAvoidW / 2f, y - h / 2f, x + pinAvoidW / 2f, y + h / 2f)
+            GlobeLabelAvoidance.pinAvoidRect(
+                anchorX = c.pt.x.toFloat(),
+                anchorY = c.pt.y.toFloat(),
+                tall = tall,
+                densityPxPerDp = densityPxPerDp
+            )
         }
     }
 
@@ -790,7 +811,7 @@ private fun SingleGymPin(
 
         GymAvatar(
             url = gym.cover,
-            seed = gym.id,
+            seed = GymAvatarPalettes.seedFor(gym.id, gym.name),
             size = 30.dp,
             ring = true,
             ringBackground = Color(0xFF0E1338)
@@ -891,7 +912,7 @@ private fun GymClusterBubble(
             )
             GymAvatar(
                 url = topGym.cover,
-                seed = topGym.id,
+                seed = GymAvatarPalettes.seedFor(topGym.id, topGym.name),
                 size = 44.dp,
                 ring = true,
                 ringBackground = Color(0xFF0E1338)
@@ -984,7 +1005,7 @@ private fun SelectedGymCard(
     ) {
         GymAvatar(
             url = gym.cover,
-            seed = gym.id,
+            seed = GymAvatarPalettes.seedFor(gym.id, gym.name),
             size = 50.dp,
             ring = true,
             ringBackground = Color(0xFF181C38)
@@ -1070,7 +1091,7 @@ private fun StackedGymsCard(
                 ) {
                     GymAvatar(
                         url = g.cover,
-                        seed = g.id,
+                        seed = GymAvatarPalettes.seedFor(g.id, g.name),
                         size = 36.dp,
                         ring = true,
                         ringBackground = Color(0xFF181C38)

@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -32,6 +33,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
@@ -42,12 +47,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.kaigreen.xtraining.data.globe.PreciseLocationResult
 import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.service.RestTimerState
 import com.kaigreen.xtraining.ui.UiState
 import com.kaigreen.xtraining.ui.globe.GymLocationCard
 import com.kaigreen.xtraining.ui.globe.GymPickerBottomSheet
 import com.kaigreen.xtraining.ui.theme.*
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 
 /**
@@ -80,6 +87,10 @@ fun LogWorkoutBottomSheet(
     onSetGlobePublic: (Boolean) -> Unit = {},
     onAgreeCommunityGuidelines: () -> Unit = {},
     onRequestLocationPermission: () -> Unit = {},
+    onRequestFineLocationPermission: ((Boolean) -> Unit) -> Unit = {},
+    onFetchFreshPreciseLocation: suspend () -> PreciseLocationResult = { PreciseLocationResult.NeedsFinePermission },
+    onOpenAppSettings: () -> Unit = {},
+    onShowToast: (String) -> Unit = {},
     onReverseGeocodeCity: suspend (Double, Double) -> String = { _, _ -> "" },
     onRefreshGlobeIfNeeded: () -> Unit = {}
 ) {
@@ -122,6 +133,10 @@ fun LogWorkoutBottomSheet(
             onSetGlobePublic = onSetGlobePublic,
             onAgreeCommunityGuidelines = onAgreeCommunityGuidelines,
             onRequestLocationPermission = onRequestLocationPermission,
+            onRequestFineLocationPermission = onRequestFineLocationPermission,
+            onFetchFreshPreciseLocation = onFetchFreshPreciseLocation,
+            onOpenAppSettings = onOpenAppSettings,
+            onShowToast = onShowToast,
             onReverseGeocodeCity = onReverseGeocodeCity,
             onRefreshGlobeIfNeeded = onRefreshGlobeIfNeeded
         )
@@ -146,6 +161,10 @@ fun LogSheetContent(
     onSetGlobePublic: (Boolean) -> Unit = {},
     onAgreeCommunityGuidelines: () -> Unit = {},
     onRequestLocationPermission: () -> Unit = {},
+    onRequestFineLocationPermission: ((Boolean) -> Unit) -> Unit = {},
+    onFetchFreshPreciseLocation: suspend () -> PreciseLocationResult = { PreciseLocationResult.NeedsFinePermission },
+    onOpenAppSettings: () -> Unit = {},
+    onShowToast: (String) -> Unit = {},
     onReverseGeocodeCity: suspend (Double, Double) -> String = { _, _ -> "" },
     onRefreshGlobeIfNeeded: () -> Unit = {}
 ) {
@@ -153,6 +172,8 @@ fun LogSheetContent(
     val isZh = LocalIsChinese.current
     val focusManager = LocalFocusManager.current
     val view = LocalView.current
+    val density = LocalDensity.current
+    val scrollState = rememberScrollState()
 
     var showPicker by remember { mutableStateOf(false) }
     var showGymPicker by remember { mutableStateOf(false) }
@@ -162,11 +183,63 @@ fun LogSheetContent(
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    // C3 长按拖动排序状态
-    var draggingIndex by remember { mutableStateOf<Int?>(null) }
-    var dragAccumY by remember { mutableFloatStateOf(0f) }
+    // C3 长按拖动排序状态：使用 localId 锚定手势、记录真实卡片高度、松手才写草稿、中断自动复原
+    var draggingId by remember { mutableStateOf<String?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var dragFingerRootY by remember { mutableFloatStateOf(Float.NaN) }
+    var reorderingExercises by remember { mutableStateOf<List<Exercise>?>(null) }
+    val cardHeights = remember { mutableStateMapOf<String, Float>() }
+    var viewportTopRootY by remember { mutableFloatStateOf(0f) }
+    var viewportBottomRootY by remember { mutableFloatStateOf(0f) }
+    val cardSpacingPx = with(density) { 14.dp.toPx() }
+    val edgeZonePx = with(density) { 72.dp.toPx() }
+    val maxAutoScrollPx = with(density) { 14.dp.toPx() }
 
     val draft = state.activeDraft ?: Workout(date = state.today)
+    val displayedExercises = reorderingExercises ?: draft.exercises
+    val currentDisplayedExercises by rememberUpdatedState(displayedExercises)
+    val currentDraftExercises by rememberUpdatedState(draft.exercises)
+    val currentOnUpdateDraft by rememberUpdatedState(onUpdateDraft)
+
+    LaunchedEffect(draggingId) {
+        if (draggingId == null) return@LaunchedEffect
+        while (draggingId != null) {
+            val fingerY = dragFingerRootY
+            if (!fingerY.isNaN() && viewportBottomRootY > viewportTopRootY) {
+                val topDist = fingerY - viewportTopRootY
+                val bottomDist = viewportBottomRootY - fingerY
+                val desiredDelta = when {
+                    topDist < edgeZonePx -> -((1f - (topDist / edgeZonePx).coerceIn(0f, 1f)) * maxAutoScrollPx)
+                    bottomDist < edgeZonePx -> ((1f - (bottomDist / edgeZonePx).coerceIn(0f, 1f)) * maxAutoScrollPx)
+                    else -> 0f
+                }
+                if (abs(desiredDelta) > 0.5f) {
+                    val consumed = scrollState.scrollBy(desiredDelta)
+                    if (abs(consumed) > 0.01f) {
+                        val activeId = draggingId
+                        val list = reorderingExercises ?: currentDraftExercises
+                        val curIdx = list.indexOfFirst { it.localId == activeId }
+                        if (curIdx >= 0) {
+                            val heights = list.map { cardHeights[it.localId] ?: 200f }
+                            val res = ExerciseReorderMath.resolveSwaps(
+                                items = list,
+                                heights = heights,
+                                currentIndex = curIdx,
+                                offsetY = dragOffsetY + consumed,
+                                spacingPx = cardSpacingPx
+                            )
+                            if (res.swapCount > 0) {
+                                reorderingExercises = res.items
+                                Haptics.tap(view)
+                            }
+                            dragOffsetY = res.offsetY
+                        }
+                    }
+                }
+            }
+            delay(16L)
+        }
+    }
     val customPartMap = state.settings.customPartMap
     val setCount = draft.setCount(customPartMap)
 
@@ -270,7 +343,12 @@ fun LogSheetContent(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .onGloballyPositioned { coords ->
+                        val bounds = coords.boundsInRoot()
+                        viewportTopRootY = bounds.top
+                        viewportBottomRootY = bounds.bottom
+                    }
+                    .verticalScroll(scrollState)
                     .padding(horizontal = 16.dp)
                     .padding(top = 12.dp, bottom = 104.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -375,113 +453,152 @@ fun LogSheetContent(
                     }
                 }
 
-                // 动作卡片列表（支持长按拖动排序）
-                draft.exercises.forEachIndexed { exIndex, ex ->
-                    val isDragging = draggingIndex == exIndex
-                    val elev by animateDpAsState(if (isDragging) 10.dp else 0.dp, label = "card_elev")
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .zIndex(if (isDragging) 2f else 0f)
-                            .graphicsLayer {
-                                if (isDragging) {
-                                    translationY = dragAccumY.coerceIn(-120f, 120f)
-                                    scaleX = 1.015f
-                                    scaleY = 1.015f
+                // 动作卡片列表（支持长按拖动排序：key 锚定 localId，按真实高度中心越界换位，松手才写草稿）
+                displayedExercises.forEachIndexed { exIndex, ex ->
+                    key(ex.localId) {
+                        val isDragging = draggingId == ex.localId
+                        val elev by animateDpAsState(if (isDragging) 10.dp else 0.dp, label = "card_elev")
+                        var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .zIndex(if (isDragging) 2f else 0f)
+                                .onGloballyPositioned { coords ->
+                                    cardCoords = coords
+                                    cardHeights[ex.localId] = coords.size.height.toFloat()
                                 }
-                            }
-                            .shadow(elev, RoundedCornerShape(28.dp))
-                            .pointerInput(draft.exercises.size, ex.localId) {
-                                if (draft.exercises.size < 2) return@pointerInput
-                                detectDragGesturesAfterLongPress(
-                                    onDragStart = {
-                                        Haptics.tap(view)
-                                        draggingIndex = exIndex
-                                        dragAccumY = 0f
-                                    },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        val curIdx = draggingIndex ?: return@detectDragGesturesAfterLongPress
-                                        dragAccumY += dragAmount.y
-                                        val thresholdPx = 110f
-                                        if (dragAccumY > thresholdPx && curIdx < draft.exercises.lastIndex) {
-                                            val target = curIdx + 1
-                                            onUpdateDraft { w -> w.copy(exercises = w.exercises.moveItem(curIdx, target)) }
-                                            draggingIndex = target
-                                            dragAccumY = 0f
-                                            Haptics.tap(view)
-                                        } else if (dragAccumY < -thresholdPx && curIdx > 0) {
-                                            val target = curIdx - 1
-                                            onUpdateDraft { w -> w.copy(exercises = w.exercises.moveItem(curIdx, target)) }
-                                            draggingIndex = target
-                                            dragAccumY = 0f
-                                            Haptics.tap(view)
-                                        }
-                                    },
-                                    onDragEnd = {
-                                        draggingIndex = null
-                                        dragAccumY = 0f
-                                    },
-                                    onDragCancel = {
-                                        draggingIndex = null
-                                        dragAccumY = 0f
+                                .graphicsLayer {
+                                    if (isDragging) {
+                                        translationY = dragOffsetY
+                                        scaleX = 1.015f
+                                        scaleY = 1.015f
                                     }
-                                )
-                            }
-                    ) {
-                        ExerciseLogCard(
-                            exercise = ex,
-                            state = state,
-                            draftDate = draft.date,
-                            draftId = draft.id,
-                            onShowInfo = { ExerciseLib.find(ex.name)?.let { detailExercise = it } },
-                            onEditSetup = { setupEditingIndex = exIndex },
-                            onConfigurePlates = { plateConfigExerciseName = ex.name },
-                            onToggleExerciseUnit = {
-                                Haptics.tap(view)
-                                onSetExerciseUnit(ex.name, !state.isLbFor(ex.name))
-                            },
-                            onDeleteExercise = {
-                                Haptics.warning(view)
-                                onUpdateDraft { w -> w.copy(exercises = w.exercises.filterIndexed { i, _ -> i != exIndex }) }
-                            },
-                            onUpdateSet = { setIdx, updatedSet ->
-                                onUpdateDraft { w ->
-                                    val exs = w.exercises.toMutableList()
-                                    val curEx = exs[exIndex]
-                                    val sets = curEx.sets.toMutableList()
-                                    sets[setIdx] = updatedSet
-                                    exs[exIndex] = curEx.copy(sets = sets)
-                                    w.copy(exercises = exs)
                                 }
-                            },
-                            onDoneEditingSet = { setIdx, setRow ->
-                                Haptics.success(view)
-                                focusManager.clearFocus()
-                                onTriggerAutoRest(ex, setIdx, setRow)
-                            },
-                            onAddSet = {
-                                Haptics.tap(view)
-                                onUpdateDraft { w ->
-                                    val exs = w.exercises.toMutableList()
-                                    val curEx = exs[exIndex]
-                                    val last = curEx.sets.lastOrNull()
-                                    val newSet = if (last != null) SetRow(w = last.w, r = last.r, min = last.min, p = last.p) else SetRow()
-                                    exs[exIndex] = curEx.copy(sets = curEx.sets + newSet)
-                                    w.copy(exercises = exs)
+                                .shadow(elev, RoundedCornerShape(28.dp))
+                                .pointerInput(ex.localId) {
+                                    var lastRootY = Float.NaN
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = { startOffset ->
+                                            if (currentDraftExercises.size < 2) return@detectDragGesturesAfterLongPress
+                                            Haptics.tap(view)
+                                            draggingId = ex.localId
+                                            dragOffsetY = 0f
+                                            reorderingExercises = currentDraftExercises
+                                            val rootY = cardCoords?.localToRoot(startOffset)?.y ?: Float.NaN
+                                            lastRootY = rootY
+                                            dragFingerRootY = rootY
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            if (draggingId != ex.localId) return@detectDragGesturesAfterLongPress
+                                            change.consume()
+                                            val curRootY = cardCoords?.localToRoot(change.position)?.y
+                                            val dy = if (curRootY != null && !lastRootY.isNaN()) {
+                                                val delta = curRootY - lastRootY
+                                                lastRootY = curRootY
+                                                dragFingerRootY = curRootY
+                                                delta
+                                            } else {
+                                                dragAmount.y
+                                            }
+                                            val list = reorderingExercises ?: currentDisplayedExercises
+                                            val curIdx = list.indexOfFirst { it.localId == ex.localId }
+                                            if (curIdx < 0) return@detectDragGesturesAfterLongPress
+                                            val heights = list.map { cardHeights[it.localId] ?: 200f }
+                                            val res = ExerciseReorderMath.resolveSwaps(
+                                                items = list,
+                                                heights = heights,
+                                                currentIndex = curIdx,
+                                                offsetY = dragOffsetY + dy,
+                                                spacingPx = cardSpacingPx
+                                            )
+                                            if (res.swapCount > 0) {
+                                                reorderingExercises = res.items
+                                                Haptics.tap(view)
+                                            }
+                                            dragOffsetY = res.offsetY
+                                        },
+                                        onDragEnd = {
+                                            val finalOrder = reorderingExercises
+                                            draggingId = null
+                                            dragOffsetY = 0f
+                                            dragFingerRootY = Float.NaN
+                                            lastRootY = Float.NaN
+                                            reorderingExercises = null
+                                            if (finalOrder != null && finalOrder != currentDraftExercises) {
+                                                currentOnUpdateDraft { w -> w.copy(exercises = finalOrder) }
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            draggingId = null
+                                            dragOffsetY = 0f
+                                            dragFingerRootY = Float.NaN
+                                            lastRootY = Float.NaN
+                                            reorderingExercises = null
+                                        }
+                                    )
                                 }
-                            },
-                            onRemoveSet = { setIdx ->
-                                Haptics.tap(view)
-                                onUpdateDraft { w ->
-                                    val exs = w.exercises.toMutableList()
-                                    val curEx = exs[exIndex]
-                                    if (curEx.sets.size <= 1) return@onUpdateDraft w
-                                    exs[exIndex] = curEx.copy(sets = curEx.sets.filterIndexed { i, _ -> i != setIdx })
-                                    w.copy(exercises = exs)
+                        ) {
+                            ExerciseLogCard(
+                                exercise = ex,
+                                state = state,
+                                draftDate = draft.date,
+                                draftId = draft.id,
+                                onShowInfo = { ExerciseLib.find(ex.name)?.let { detailExercise = it } },
+                                onEditSetup = { setupEditingIndex = exIndex },
+                                onConfigurePlates = { plateConfigExerciseName = ex.name },
+                                onToggleExerciseUnit = {
+                                    Haptics.tap(view)
+                                    onSetExerciseUnit(ex.name, !state.isLbFor(ex.name))
+                                },
+                                onDeleteExercise = {
+                                    Haptics.warning(view)
+                                    onUpdateDraft { w -> w.copy(exercises = w.exercises.filterNot { it.localId == ex.localId }) }
+                                },
+                                onUpdateSet = { setIdx, updatedSet ->
+                                    onUpdateDraft { w ->
+                                        val idx = w.exercises.indexOfFirst { it.localId == ex.localId }
+                                        if (idx < 0) return@onUpdateDraft w
+                                        val exs = w.exercises.toMutableList()
+                                        val curEx = exs[idx]
+                                        if (setIdx !in curEx.sets.indices) return@onUpdateDraft w
+                                        val sets = curEx.sets.toMutableList()
+                                        sets[setIdx] = updatedSet
+                                        exs[idx] = curEx.copy(sets = sets)
+                                        w.copy(exercises = exs)
+                                    }
+                                },
+                                onDoneEditingSet = { setIdx, setRow ->
+                                    Haptics.success(view)
+                                    focusManager.clearFocus()
+                                    onTriggerAutoRest(ex, setIdx, setRow)
+                                },
+                                onAddSet = {
+                                    Haptics.tap(view)
+                                    onUpdateDraft { w ->
+                                        val idx = w.exercises.indexOfFirst { it.localId == ex.localId }
+                                        if (idx < 0) return@onUpdateDraft w
+                                        val exs = w.exercises.toMutableList()
+                                        val curEx = exs[idx]
+                                        val last = curEx.sets.lastOrNull()
+                                        val newSet = if (last != null) SetRow(w = last.w, r = last.r, min = last.min, p = last.p) else SetRow()
+                                        exs[idx] = curEx.copy(sets = curEx.sets + newSet)
+                                        w.copy(exercises = exs)
+                                    }
+                                },
+                                onRemoveSet = { setIdx ->
+                                    Haptics.tap(view)
+                                    onUpdateDraft { w ->
+                                        val idx = w.exercises.indexOfFirst { it.localId == ex.localId }
+                                        if (idx < 0) return@onUpdateDraft w
+                                        val exs = w.exercises.toMutableList()
+                                        val curEx = exs[idx]
+                                        if (curEx.sets.size <= 1) return@onUpdateDraft w
+                                        exs[idx] = curEx.copy(sets = curEx.sets.filterIndexed { i, _ -> i != setIdx })
+                                        w.copy(exercises = exs)
+                                    }
                                 }
-                            }
-                        )
+                            )
+                        }
                     }
                 }
 
@@ -633,6 +750,10 @@ fun LogSheetContent(
             onSetPublic = onSetGlobePublic,
             onAgreeGuidelines = onAgreeCommunityGuidelines,
             onRequestLocationPermission = onRequestLocationPermission,
+            onRequestFineLocationPermission = onRequestFineLocationPermission,
+            onFetchFreshPreciseLocation = onFetchFreshPreciseLocation,
+            onOpenAppSettings = onOpenAppSettings,
+            onShowToast = onShowToast,
             onReverseGeocodeCity = onReverseGeocodeCity,
             onDismiss = { showGymPicker = false }
         )

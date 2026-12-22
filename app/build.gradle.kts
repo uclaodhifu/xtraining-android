@@ -15,8 +15,8 @@ android {
         applicationId = "com.kaigreen.xtraining"
         minSdk = 28
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -146,6 +146,7 @@ dependencies {
 
     // Coil (热门视频封面与头像异步加载)
     implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("androidx.exifinterface:exifinterface:1.3.7")
 
     // DataStore
     implementation("androidx.datastore:datastore-preferences:1.1.2")

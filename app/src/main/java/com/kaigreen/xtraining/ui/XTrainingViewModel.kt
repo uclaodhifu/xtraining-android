@@ -10,10 +10,12 @@ import com.kaigreen.xtraining.service.CycleReminderWorker
 import com.kaigreen.xtraining.service.RestTimerService
 import com.kaigreen.xtraining.service.RestTimerState
 import com.kaigreen.xtraining.service.StepSampleWorker
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import java.util.Locale
 import java.util.UUID
@@ -537,13 +539,40 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    /** App 切后台（ON_STOP）时立即原子写入草稿，不等 600ms 防抖 */
+    /** App 切后台（ON_STOP）时立即落盘：新训练写入草稿位，编辑旧训练直接存回原来那条记录且不写进新训练草稿位 */
     fun flushDraftImmediately() {
         draftSaveJob?.cancel()
         val cur = _activeDraft.value ?: return
-        if (_editingOriginal.value == null) {
+        val orig = _editingOriginal.value
+        if (orig == null) {
             draftStore.save(cur)
             _hasDraft.value = draftStore.hasDraft()
+        } else if (cur != orig) {
+            val map = uiState.value.settings.customPartMap
+            val cleanedExs = cur.exercises
+                .map { it.copy(name = it.name.trim()) }
+                .filter { it.name.isNotEmpty() }
+            if (cleanedExs.isEmpty() && cur.note.trim().isEmpty()) {
+                runCatching {
+                    runBlocking(Dispatchers.IO) { dao.deleteWorkout(cur.id) }
+                }
+                _activeDraft.value = null
+                _editingOriginal.value = null
+                _showLogSheet.value = false
+            } else {
+                val inferredParts = cleanedExs.mapNotNull { Parts.of(it.name, map) }
+                val mergedParts = Parts.sortParts(cur.parts + inferredParts)
+                val saved = cur.copy(
+                    parts = mergedParts,
+                    exercises = cleanedExs,
+                    editedAt = (System.currentTimeMillis() / 1000L).toDouble()
+                )
+                runCatching {
+                    runBlocking(Dispatchers.IO) { dao.upsertWorkout(saved.toEntity()) }
+                }
+                _activeDraft.value = saved
+                _editingOriginal.value = saved
+            }
         }
     }
 
@@ -771,6 +800,8 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun refreshGlobe(force: Boolean = false) = gymStore.refreshAsync(force)
     fun onLocationPermissionResult(granted: Boolean) = gymStore.onLocationPermissionResult(granted)
+    fun refreshLocationPermissionFlags() = gymStore.refreshLocationPermissionFlags()
+    suspend fun fetchFreshPreciseLocation(): PreciseLocationResult = gymStore.fetchFreshPreciseLocation()
     fun locateIfGranted() = gymStore.locateOnce()
     fun setGlobePublic(on: Boolean) = gymStore.setPublic(on)
     fun setGlobeShareOption(option: Int) = gymStore.setShareOption(option)

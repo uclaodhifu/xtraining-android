@@ -76,6 +76,9 @@ fun GymPageScreen(
     onRequestPickPhotoFromGallery: (String) -> Unit,
     onRequestTakePhotoWithCamera: (String) -> Unit,
     onRequestLocationPermission: () -> Unit,
+    onRequestFineLocationPermission: ((Boolean) -> Unit) -> Unit = {},
+    onFetchFreshPreciseLocation: suspend () -> PreciseLocationResult = { PreciseLocationResult.NeedsFinePermission },
+    onOpenAppSettings: () -> Unit = {},
     onFixGymLocation: suspend (gymId: String, lat: Double, lon: Double, fallbackCity: String) -> Boolean,
     onSubmitReport: suspend (UgcReportTarget, ReportReason) -> Boolean,
     onBlockUser: (String, String) -> Unit,
@@ -93,7 +96,9 @@ fun GymPageScreen(
     var reportTarget by remember { mutableStateOf<UgcReportTarget?>(null) }
     var showPhotoSourceSheet by remember { mutableStateOf(false) }
     var pendingConsentAction by remember { mutableStateOf<String?>(null) } // "photo" | "checkin"
-    var showFixConfirm by remember { mutableStateOf(false) }
+    var pendingFixLocation by remember { mutableStateOf<LatLon?>(null) }
+    var locatingFix by remember { mutableStateOf(false) }
+    var showNeedFineFixDialog by remember { mutableStateOf(false) }
     var fixingLocation by remember { mutableStateOf(false) }
 
     val gym = remember(gymId, gymState.world) { gymState.gym(gymId) }
@@ -105,10 +110,14 @@ fun GymPageScreen(
     }
 
     BackHandler {
-        if (photoPreviewUrl != null) {
-            photoPreviewUrl = null
-        } else {
-            onBack()
+        when {
+            photoPreviewUrl != null -> photoPreviewUrl = null
+            showPhotoSourceSheet -> showPhotoSourceSheet = false
+            pendingConsentAction != null -> pendingConsentAction = null
+            reportTarget != null -> reportTarget = null
+            pendingFixLocation != null -> pendingFixLocation = null
+            showNeedFineFixDialog -> showNeedFineFixDialog = false
+            else -> onBack()
         }
     }
 
@@ -240,7 +249,7 @@ fun GymPageScreen(
             ) {
                 GymAvatar(
                     url = gym.cover,
-                    seed = gym.id,
+                    seed = GymAvatarPalettes.seedFor(gym.id, gym.name),
                     size = 96.dp,
                     ring = true,
                     ringBackground = cs.background
@@ -555,23 +564,51 @@ fun GymPageScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            fun beginPreciseFix() {
+                if (locatingFix || fixingLocation) return
+                scope.launch {
+                    locatingFix = true
+                    when (val res = onFetchFreshPreciseLocation()) {
+                        is PreciseLocationResult.Success -> {
+                            pendingFixLocation = res.location
+                        }
+                        PreciseLocationResult.NeedsFinePermission -> {
+                            showNeedFineFixDialog = true
+                        }
+                        PreciseLocationResult.InaccurateOrTimeout -> {
+                            onShowToast(
+                                if (isZh) "定位不够准，到室外或窗边再试"
+                                else "Location isn't accurate enough. Try outdoors or near a window."
+                            )
+                        }
+                    }
+                    locatingFix = false
+                }
+            }
+
             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 TextButton(
-                    enabled = !fixingLocation,
+                    enabled = !fixingLocation && !locatingFix,
                     onClick = {
                         Haptics.tap(view)
-                        if (gymState.locPermissionGranted && gymState.location != null) {
-                            showFixConfirm = true
+                        if (gymState.fineLocPermissionGranted) {
+                            beginPreciseFix()
                         } else {
-                            onRequestLocationPermission()
+                            onRequestFineLocationPermission { grantedFine ->
+                                if (grantedFine) {
+                                    beginPreciseFix()
+                                } else {
+                                    showNeedFineFixDialog = true
+                                }
+                            }
                         }
                     }
                 ) {
                     Text(
-                        text = if (fixingLocation) {
-                            if (isZh) "正在提交位置..." else "Updating location..."
-                        } else {
-                            if (isZh) "位置不对？纠正位置" else "Wrong location? Fix it"
+                        text = when {
+                            locatingFix -> if (isZh) "正在获取精确位置..." else "Getting precise location..."
+                            fixingLocation -> if (isZh) "正在提交位置..." else "Updating location..."
+                            else -> if (isZh) "位置不对？纠正位置" else "Wrong location? Fix it"
                         },
                         color = cs.onSurfaceVariant,
                         fontSize = 13.sp,
@@ -636,21 +673,47 @@ fun GymPageScreen(
             }
         }
 
-        // 纠正位置确认弹窗
-        if (showFixConfirm && gymState.location != null) {
+        // 纠正位置需要精确位置提示弹窗
+        if (showNeedFineFixDialog) {
             AlertDialog(
-                onDismissRequest = { showFixConfirm = false },
-                title = { Text(if (isZh) "纠正健身房位置？" else "Fix Gym Location?") },
+                onDismissRequest = { showNeedFineFixDialog = false },
+                title = { Text(if (isZh) "新建需要精确位置" else "Precise Location Required") },
                 text = {
                     Text(
-                        if (isZh) "将使用你当前所在位置更新「${gym.name}」在打卡地球上的坐标，方便大家准确找到这家健身房。"
-                        else "Update ${gym.name}'s coordinates on Gym Globe to your current location."
+                        if (isZh) "纠正健身房坐标需要精确位置权限，请在系统设置中开启精确位置后再试。"
+                        else "Precise location is needed to update a gym's coordinates. Please enable precise location in Settings."
                     )
                 },
                 confirmButton = {
                     Button(onClick = {
-                        showFixConfirm = false
-                        val loc = gymState.location
+                        showNeedFineFixDialog = false
+                        onOpenAppSettings()
+                    }) {
+                        Text(if (isZh) "去设置" else "Settings")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showNeedFineFixDialog = false }) {
+                        Text(if (isZh) "取消" else "Cancel")
+                    }
+                }
+            )
+        }
+
+        // 纠正位置确认弹窗（使用刚采集到的 <= 100m 精确坐标，已转 GCJ-02 一次）
+        pendingFixLocation?.let { loc ->
+            AlertDialog(
+                onDismissRequest = { pendingFixLocation = null },
+                title = { Text(if (isZh) "纠正健身房位置？" else "Fix Gym Location?") },
+                text = {
+                    Text(
+                        if (isZh) "将使用你当前精确位置更新「${gym.name}」在打卡地球上的坐标，方便大家准确找到这家健身房。"
+                        else "Update ${gym.name}'s coordinates on Gym Globe to your current precise location."
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        pendingFixLocation = null
                         scope.launch {
                             fixingLocation = true
                             val ok = onFixGymLocation(gym.id, loc.lat, loc.lon, gym.city)
@@ -667,7 +730,7 @@ fun GymPageScreen(
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showFixConfirm = false }) {
+                    TextButton(onClick = { pendingFixLocation = null }) {
                         Text(if (isZh) "取消" else "Cancel")
                     }
                 }

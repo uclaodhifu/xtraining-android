@@ -1,5 +1,6 @@
 package com.kaigreen.xtraining.ui.diet
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -77,6 +78,21 @@ fun DietScreen(
     var pendingBarcodeForOcr by remember { mutableStateOf<String?>(null) }
     var scanNotice by remember { mutableStateOf<String?>(null) }
 
+    BackHandler {
+        when {
+            portionFood != null -> portionFood = null
+            showBarcodeScanner -> showBarcodeScanner = false
+            showLabelScanner -> showLabelScanner = false
+            pendingOcrResult != null -> {
+                pendingOcrResult = null
+                pendingBarcodeForOcr = null
+            }
+            showManualFoodDialog -> showManualFoodDialog = false
+            showAddSuppDialog -> showAddSuppDialog = false
+            else -> onBack()
+        }
+    }
+
     val tabNames = if (isZh) listOf("今日", "食物库", "目标", "补剂") else listOf("Today", "Foods", "Goal", "Supps")
 
     AmbientBackdrop {
@@ -96,9 +112,9 @@ fun DietScreen(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FilledTonalIconButton(
                         onClick = onBack,
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
-                        Icon(Icons.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Rounded.ArrowBack, contentDescription = if (isZh) "返回" else "Back", modifier = Modifier.size(20.dp))
                     }
                     Text(
                         text = if (isZh) "饮食与补剂" else "Diet & Supplements",
@@ -112,9 +128,9 @@ fun DietScreen(
                         if (pagerState.currentPage == 3) showAddSuppDialog = true
                         else showManualFoodDialog = true
                     },
-                    modifier = Modifier.size(38.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.Add, contentDescription = if (isZh) "添加" else "Add", modifier = Modifier.size(20.dp))
                 }
             }
 

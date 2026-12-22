@@ -150,12 +150,30 @@ data class SetRow(
     val p: List<Int>? = null,
     val inkW: String? = null,
     val inkR: String? = null,
+    val done: Boolean? = null,   // 旧数据为 null
+    val tag: String? = null,     // "W" 热身 / "D" 递减组 / null
     @Transient val localId: String = UUID.randomUUID().toString()
 ) {
     val weight: Double get() = w.trim().toDoubleOrNull() ?: 0.0
     val reps: Double get() = total(r) ?: 0.0
     val isRP: Boolean get() = r.contains("+")
     val minutes: Double get() = min.trim().toDoubleOrNull() ?: 0.0
+    val isDone: Boolean get() = done == true
+
+    val normalizedTag: String?
+        get() {
+            val raw = tag?.trim()?.uppercase(Locale.US) ?: return null
+            return if (raw == "W" || raw == "D") raw else null
+        }
+
+    /** 点组号列循环切换：普通组 → W（热身）→ D（递减组）→ 普通组 */
+    fun cycleTag(): SetRow = copy(
+        tag = when (normalizedTag) {
+            null -> "W"
+            "W" -> "D"
+            else -> null
+        }
+    )
 
     val hasContent: Boolean
         get() = w.trim().isNotEmpty() || r.trim().isNotEmpty() || min.trim().isNotEmpty()
@@ -168,6 +186,17 @@ data class SetRow(
             val parts = cleaned.split("+")
                 .mapNotNull { it.trim().takeIf { p -> p.isNotEmpty() }?.toDoubleOrNull() }
             return if (parts.isEmpty()) null else parts.sum()
+        }
+
+        /** 表格「组」列显示文本：W/D 直接显示标记，普通组按非热身组顺序编号（跳过 W，D 占号） */
+        fun displayLabel(at: Int, inSets: List<SetRow>): String {
+            if (at !in inSets.indices) return "${at + 1}"
+            inSets[at].normalizedTag?.let { return it }
+            var num = 0
+            for (i in 0..at) {
+                if (inSets[i].normalizedTag != "W") num++
+            }
+            return maxOf(1, num).toString()
         }
     }
 }

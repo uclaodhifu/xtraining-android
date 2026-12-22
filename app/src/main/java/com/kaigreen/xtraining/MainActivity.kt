@@ -2,6 +2,7 @@ package com.kaigreen.xtraining
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -16,8 +17,11 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -30,6 +34,7 @@ import com.kaigreen.xtraining.ui.theme.XTrainingTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -70,8 +75,40 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // 打卡地球：健身房照片（相册 / 拍照，压缩至长边 1280px JPEG 80 后上传）
-            var pendingPhotoGymId by remember { mutableStateOf<String?>(null) }
+            // 打卡地球：精确定位权限（仅在点「在当前位置新建」或「纠正位置」时申请）
+            var pendingFineLocationCallback by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+            val fineLocationLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestMultiplePermissions()
+            ) { result ->
+                val fineGranted = result[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+                    viewModel.gymStore.hasFineLocationPermission()
+                val coarseGranted = fineGranted ||
+                    result[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+                    viewModel.gymStore.hasCoarseLocationPermission()
+                viewModel.onLocationPermissionResult(coarseGranted)
+                val cb = pendingFineLocationCallback
+                pendingFineLocationCallback = null
+                cb?.invoke(fineGranted)
+            }
+
+            fun handleRequestFineLocation(onResult: (Boolean) -> Unit) {
+                if (viewModel.gymStore.hasFineLocationPermission()) {
+                    viewModel.refreshLocationPermissionFlags()
+                    onResult(true)
+                    return
+                }
+                pendingFineLocationCallback = onResult
+                fineLocationLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
+                )
+            }
+
+            // 打卡地球：健身房照片（相册 / 全分辨率 FileProvider 拍照，rememberSaveable 防回收丢失，压缩转正去位置信息后上传，用完删临时文件）
+            var pendingPhotoGymId by rememberSaveable { mutableStateOf<String?>(null) }
+            var pendingCameraPhotoPath by rememberSaveable { mutableStateOf<String?>(null) }
             val pickGymPhotoLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.PickVisualMedia()
             ) { uri ->
@@ -99,24 +136,65 @@ class MainActivity : ComponentActivity() {
             }
 
             val takeGymPhotoLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.TakePicturePreview()
-            ) { bitmap ->
-                val gymId = pendingPhotoGymId ?: return@rememberLauncherForActivityResult
+                ActivityResultContracts.TakePicture()
+            ) { success ->
+                val gymId = pendingPhotoGymId
+                val filePath = pendingCameraPhotoPath
                 pendingPhotoGymId = null
-                if (bitmap != null) {
-                    lifecycleScope.launch {
-                        val bytes = withContext(Dispatchers.IO) {
-                            GymStore.compressBitmapToJpeg(bitmap)
+                pendingCameraPhotoPath = null
+                val tempFile = filePath?.let { File(it) }
+                if (!success || gymId == null || tempFile == null || !tempFile.exists()) {
+                    runCatching { tempFile?.delete() }
+                    return@rememberLauncherForActivityResult
+                }
+                lifecycleScope.launch {
+                    val bytes = withContext(Dispatchers.IO) {
+                        try {
+                            GymStore.compressFileToJpeg(tempFile)
+                        } finally {
+                            runCatching { tempFile.delete() }
                         }
-                        val ok = viewModel.uploadGymPhoto(gymId, bytes)
-                        viewModel.showToast(
-                            if (ok) {
-                                if (isZh) "照片已上传，审核通过后展示" else "Uploaded. It will appear after review."
-                            } else {
-                                if (isZh) "上传失败，请检查网络后重试" else "Upload failed. Please try again."
-                            }
-                        )
                     }
+                    if (bytes == null) {
+                        viewModel.showToast(if (isZh) "读取照片失败" else "Failed to read photo")
+                        return@launch
+                    }
+                    val ok = viewModel.uploadGymPhoto(gymId, bytes)
+                    viewModel.showToast(
+                        if (ok) {
+                            if (isZh) "照片已上传，审核通过后展示" else "Uploaded. It will appear after review."
+                        } else {
+                            if (isZh) "上传失败，请检查网络后重试" else "Upload failed. Please try again."
+                        }
+                    )
+                }
+            }
+
+            fun launchCameraForGym(gymId: String) {
+                runCatching {
+                    val dir = File(cacheDir, "gym_photos").apply { mkdirs() }
+                    val photoFile = File(dir, "gym_cam_${System.currentTimeMillis()}.jpg")
+                    val contentUri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", photoFile)
+                    pendingPhotoGymId = gymId
+                    pendingCameraPhotoPath = photoFile.absolutePath
+                    takeGymPhotoLauncher.launch(contentUri)
+                }.onFailure {
+                    pendingCameraPhotoPath?.let { p -> runCatching { File(p).delete() } }
+                    pendingPhotoGymId = null
+                    pendingCameraPhotoPath = null
+                    viewModel.showToast(if (isZh) "无法打开相机" else "Unable to open camera")
+                }
+            }
+
+            val cameraPermissionLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                val gymId = pendingPhotoGymId
+                if (granted && gymId != null) {
+                    launchCameraForGym(gymId)
+                } else {
+                    pendingPhotoGymId = null
+                    viewModel.showToast(if (isZh) "需要相机权限才能拍照" else "Camera permission required")
                 }
             }
 
@@ -337,6 +415,8 @@ class MainActivity : ComponentActivity() {
                     onAgreeCommunityGuidelines = viewModel::agreeCommunityGuidelines,
                     onSetLifterChar = viewModel::setLifterChar,
                     onRequestLocationPermission = ::handleRequestCoarseLocation,
+                    onRequestFineLocationPermission = ::handleRequestFineLocation,
+                    onFetchFreshPreciseLocation = viewModel::fetchFreshPreciseLocation,
                     onReverseGeocodeCity = viewModel::reverseGeocodeCity,
                     onRequestPickGymPhotoGallery = { gymId ->
                         pendingPhotoGymId = gymId
@@ -345,12 +425,14 @@ class MainActivity : ComponentActivity() {
                         )
                     },
                     onRequestTakeGymPhotoCamera = { gymId ->
-                        pendingPhotoGymId = gymId
-                        runCatching { takeGymPhotoLauncher.launch(null) }
-                            .onFailure {
-                                pendingPhotoGymId = null
-                                viewModel.showToast(if (isZh) "无法打开相机" else "Unable to open camera")
-                            }
+                        val hasCam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+                            PackageManager.PERMISSION_GRANTED
+                        if (hasCam) {
+                            launchCameraForGym(gymId)
+                        } else {
+                            pendingPhotoGymId = gymId
+                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
                     },
                     onFixGymLocation = viewModel::fixGymLocation,
                     onSubmitUgcReport = viewModel::reportUgcTarget,
@@ -368,6 +450,7 @@ class MainActivity : ComponentActivity() {
         viewModel.refreshHealthAndSampleSteps()
         // 切回前台时自动刷新打卡地球（5 分钟节流）并补传离线打卡队列
         viewModel.refreshGlobe(force = false)
+        viewModel.refreshLocationPermissionFlags()
         if (viewModel.gymStore.hasCoarseLocationPermission()) {
             viewModel.locateIfGranted()
         }

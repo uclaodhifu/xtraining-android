@@ -117,4 +117,79 @@ class BackupCodecTest {
         assertEquals(0, reimportedExisting.newWorkouts.size)
         assertEquals(first.mergedWorkouts.size, reimportedExisting.mergedWorkouts.size)
     }
+
+    @Test
+    fun setRowDoneAndTagRoundTripAndLegacyImportAndDisplayLabels() {
+        val sets = listOf(
+            com.kaigreen.xtraining.model.SetRow(w = "40", r = "12", done = true, tag = "W"),
+            com.kaigreen.xtraining.model.SetRow(w = "80", r = "8", done = true, tag = null),
+            com.kaigreen.xtraining.model.SetRow(w = "80", r = "8", done = false, tag = "D"),
+            com.kaigreen.xtraining.model.SetRow(w = "80", r = "8", done = null, tag = null)
+        )
+
+        // displayLabel: 跳过 W 热身组，D 递减组占号
+        assertEquals("W", com.kaigreen.xtraining.model.SetRow.displayLabel(0, sets))
+        assertEquals("1", com.kaigreen.xtraining.model.SetRow.displayLabel(1, sets))
+        assertEquals("D", com.kaigreen.xtraining.model.SetRow.displayLabel(2, sets))
+        assertEquals("3", com.kaigreen.xtraining.model.SetRow.displayLabel(3, sets))
+
+        // cycleTag: null -> W -> D -> null
+        val s0 = com.kaigreen.xtraining.model.SetRow(w = "60", r = "10")
+        assertNull(s0.normalizedTag)
+        val s1 = s0.cycleTag()
+        assertEquals("W", s1.normalizedTag)
+        val s2 = s1.cycleTag()
+        assertEquals("D", s2.normalizedTag)
+        val s3 = s2.cycleTag()
+        assertNull(s3.normalizedTag)
+
+        val workout = com.kaigreen.xtraining.model.Workout(
+            id = "wk-tag-rt",
+            date = "2026-12-20",
+            parts = listOf("胸"),
+            exercises = listOf(com.kaigreen.xtraining.model.Exercise(name = "卧推", sets = sets))
+        )
+
+        val exported = BackupCodec.exportBackup(listOf(workout), emptyList())
+        // done == null 不写，tag == null/空 不写
+        val imported = BackupCodec.importBackup(exported, emptyList(), emptyList())
+        assertEquals(1, imported.mergedWorkouts.size)
+        val outSets = imported.mergedWorkouts[0].exercises[0].sets
+        assertEquals(4, outSets.size)
+        assertEquals(true, outSets[0].done)
+        assertEquals("W", outSets[0].tag)
+        assertEquals(true, outSets[1].done)
+        assertNull(outSets[1].tag)
+        assertEquals(false, outSets[2].done)
+        assertEquals("D", outSets[2].tag)
+        assertNull(outSets[3].done)
+        assertNull(outSets[3].tag)
+
+        // 确认 1.2 旧格式（无 done / tag 字段）依然正常导入
+        val legacy12Json = """
+            {
+              "entries": [
+                {
+                  "id": "wk-v12",
+                  "date": "2026-12-15",
+                  "parts": ["背"],
+                  "exercises": [
+                    {
+                      "name": "高位下拉",
+                      "sets": [{ "w": "60", "r": "10" }]
+                    }
+                  ]
+                }
+              ],
+              "weights": []
+            }
+        """.trimIndent()
+        val legacyRes = BackupCodec.importBackup(legacy12Json, emptyList(), emptyList())
+        assertEquals(1, legacyRes.mergedWorkouts.size)
+        val legacySet = legacyRes.mergedWorkouts[0].exercises[0].sets[0]
+        assertNull(legacySet.done)
+        assertNull(legacySet.tag)
+        assertEquals("60", legacySet.w)
+        assertEquals("10", legacySet.r)
+    }
 }
