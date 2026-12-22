@@ -15,6 +15,7 @@ import com.kaigreen.xtraining.data.AppSkin
 import com.kaigreen.xtraining.data.AppearanceMode
 import com.kaigreen.xtraining.data.BarcodeLookupResult
 import com.kaigreen.xtraining.data.HealthConnectionState
+import com.kaigreen.xtraining.data.RestVoiceMode
 import com.kaigreen.xtraining.data.globe.PreciseLocationResult
 import com.kaigreen.xtraining.model.*
 import com.kaigreen.xtraining.ui.diet.DietScreen
@@ -55,6 +56,12 @@ fun RootScreen(
     onDeleteWorkout: (String) -> Unit,
     onClearRestoredDraft: () -> Unit,
     onUpdateDraft: ((Workout) -> Workout) -> Unit,
+    onToggleSetDone: (String, String, Boolean) -> Unit = { _, _, _ -> },
+    onDeleteSetWithUndo: (String, String) -> Unit = { _, _ -> },
+    onDeleteExerciseWithUndo: (String) -> Unit = {},
+    onDismissLogUndo: () -> Unit = {},
+    onConsumeScrollToExercise: () -> Unit = {},
+    onSetCustomPart: (String, String) -> Unit = { _, _ -> },
     onSetExerciseUnit: (String, Boolean) -> Unit,
     onSetPlateConfig: (String, PlateCfg?) -> Unit,
     onSetExerciseTarget: (String, Double?) -> Unit,
@@ -83,6 +90,8 @@ fun RootScreen(
     onSetSkin: (AppSkin) -> Unit,
     onSetCycle: (Cycle) -> Unit,
     onSetAutoRest: (Boolean) -> Unit,
+    onSetRestVibrate: (Boolean) -> Unit = {},
+    onSetRestVoiceMode: (RestVoiceMode) -> Unit = {},
     onSetReminder: (Boolean, Int, Int) -> Unit,
     onTapHealthData: () -> Unit,
     onSaveManualSleep: (String, Long, Long, Int, Int) -> Unit,
@@ -294,6 +303,8 @@ fun RootScreen(
                                 onOpenCycleEditor = { showCycleEditor = true },
                                 onSetAutoRest = onSetAutoRest,
                                 onSetRestPreset = onSelectRestPreset,
+                                onSetRestVibrate = onSetRestVibrate,
+                                onSetRestVoiceMode = onSetRestVoiceMode,
                                 onSetReminder = onSetReminder,
                                 onTapHealthData = onTapHealthData,
                                 onSaveManualRhr = onSaveManualRhr,
@@ -342,6 +353,12 @@ fun RootScreen(
             onDeleteWorkout = onDeleteWorkout,
             onClearRestoredDraft = onClearRestoredDraft,
             onUpdateDraft = onUpdateDraft,
+            onToggleSetDone = onToggleSetDone,
+            onDeleteSetWithUndo = onDeleteSetWithUndo,
+            onDeleteExerciseWithUndo = onDeleteExerciseWithUndo,
+            onDismissLogUndo = onDismissLogUndo,
+            onConsumeScrollToExercise = onConsumeScrollToExercise,
+            onSetCustomPart = onSetCustomPart,
             onSetExerciseUnit = onSetExerciseUnit,
             onSetPlateConfig = onSetPlateConfig,
             onTriggerAutoRest = onTriggerAutoRest,

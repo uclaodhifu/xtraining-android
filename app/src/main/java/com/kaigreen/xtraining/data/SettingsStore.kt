@@ -17,6 +17,16 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
 
 enum class AppearanceMode { SYSTEM, LIGHT, DARK }
 
+enum class RestVoiceMode(val raw: Int) {
+    OFF(0),
+    HEADPHONES(1),
+    ALWAYS(2);
+
+    companion object {
+        fun fromRaw(raw: Int?): RestVoiceMode = entries.firstOrNull { it.raw == raw } ?: HEADPHONES
+    }
+}
+
 enum class AppSkin(val id: String, val zhName: String, val enName: String) {
     INS("ins", "霓虹", "Neon"),
     X("x", "黑白", "Mono"),
@@ -41,6 +51,8 @@ data class UserSettings(
     val cycle: Cycle = Cycle(),
     val restPresetSec: Int = 90,
     val autoRest: Boolean = true,
+    val restVibrate: Boolean = true,
+    val restVoiceMode: RestVoiceMode = RestVoiceMode.HEADPHONES,
     val reminderEnabled: Boolean = false,
     val reminderHour: Int = 18,
     val reminderMinute: Int = 0,
@@ -73,6 +85,8 @@ class SettingsStore(private val context: Context) {
         val CYCLE = stringPreferencesKey("xt.cycle")
         val REST_SEC = intPreferencesKey("xt.restSec")
         val AUTO_REST = booleanPreferencesKey("xt.autoRest")
+        val REST_VIBRATE = booleanPreferencesKey("xt.restVibrate")
+        val REST_VOICE = intPreferencesKey("xt.restVoice")
         val REMINDER_ON = booleanPreferencesKey("xt.reminderOn")
         val REMINDER_HOUR = intPreferencesKey("xt.reminderHour")
         val REMINDER_MIN = intPreferencesKey("xt.reminderMin")
@@ -132,6 +146,8 @@ class SettingsStore(private val context: Context) {
             cycle = cycle,
             restPresetSec = p[Keys.REST_SEC] ?: 90,
             autoRest = p[Keys.AUTO_REST] ?: true,
+            restVibrate = p[Keys.REST_VIBRATE] ?: true,
+            restVoiceMode = RestVoiceMode.fromRaw(p[Keys.REST_VOICE]),
             reminderEnabled = p[Keys.REMINDER_ON] ?: false,
             reminderHour = p[Keys.REMINDER_HOUR] ?: 18,
             reminderMinute = p[Keys.REMINDER_MIN] ?: 0,
@@ -161,11 +177,15 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    private val serviceMirrorPrefs = context.applicationContext.getSharedPreferences(SERVICE_MIRROR_PREFS, Context.MODE_PRIVATE)
+
     suspend fun setGlobalLb(lb: Boolean) {
+        serviceMirrorPrefs.edit().putBoolean("globalLb", lb).apply()
         context.settingsDataStore.edit { it[Keys.UNIT] = if (lb) "lb" else "kg" }
     }
 
     suspend fun setPerExerciseUnit(enabled: Boolean) {
+        serviceMirrorPrefs.edit().putBoolean("perExerciseUnit", enabled).apply()
         context.settingsDataStore.edit { it[Keys.PER_EXERCISE_UNIT] = enabled }
     }
 
@@ -175,7 +195,9 @@ class SettingsStore(private val context: Context) {
                 runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
             }?.toMutableMap() ?: mutableMapOf()
             current[exerciseName] = if (lb) "lb" else "kg"
-            p[Keys.EXERCISE_UNITS] = json.encodeToString(current)
+            val encoded = json.encodeToString(current)
+            serviceMirrorPrefs.edit().putString("exerciseUnits", encoded).apply()
+            p[Keys.EXERCISE_UNITS] = encoded
         }
     }
 
@@ -192,11 +214,22 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setRestPresetSec(sec: Int) {
+        serviceMirrorPrefs.edit().putInt("restPresetSec", sec).apply()
         context.settingsDataStore.edit { it[Keys.REST_SEC] = sec }
     }
 
     suspend fun setAutoRest(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.AUTO_REST] = enabled }
+    }
+
+    suspend fun setRestVibrate(enabled: Boolean) {
+        serviceMirrorPrefs.edit().putBoolean("restVibrate", enabled).apply()
+        context.settingsDataStore.edit { it[Keys.REST_VIBRATE] = enabled }
+    }
+
+    suspend fun setRestVoiceMode(mode: RestVoiceMode) {
+        serviceMirrorPrefs.edit().putInt("restVoice", mode.raw).apply()
+        context.settingsDataStore.edit { it[Keys.REST_VOICE] = mode.raw }
     }
 
     suspend fun setReminder(enabled: Boolean, hour: Int, minute: Int) {
@@ -265,7 +298,9 @@ class SettingsStore(private val context: Context) {
                 runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
             }?.toMutableMap() ?: mutableMapOf()
             map[exerciseName] = part
-            p[Keys.CUSTOM_PART_MAP] = json.encodeToString(map)
+            val encoded = json.encodeToString(map)
+            serviceMirrorPrefs.edit().putString("customPartMap", encoded).apply()
+            p[Keys.CUSTOM_PART_MAP] = encoded
         }
     }
 
@@ -291,5 +326,47 @@ class SettingsStore(private val context: Context) {
 
     suspend fun markXiaomiStepTipShown() {
         context.settingsDataStore.edit { it[Keys.XIAOMI_TIP_SHOWN] = true }
+    }
+
+    companion object {
+        const val SERVICE_MIRROR_PREFS = "xt_rest_service_mirror"
+
+        fun readRestVibrate(context: Context): Boolean =
+            context.applicationContext.getSharedPreferences(SERVICE_MIRROR_PREFS, Context.MODE_PRIVATE)
+                .getBoolean("restVibrate", true)
+
+        fun readRestVoiceMode(context: Context): RestVoiceMode =
+            RestVoiceMode.fromRaw(
+                context.applicationContext.getSharedPreferences(SERVICE_MIRROR_PREFS, Context.MODE_PRIVATE)
+                    .getInt("restVoice", RestVoiceMode.HEADPHONES.raw)
+            )
+
+        fun readRestPresetSec(context: Context): Int =
+            context.applicationContext.getSharedPreferences(SERVICE_MIRROR_PREFS, Context.MODE_PRIVATE)
+                .getInt("restPresetSec", 90)
+                .coerceAtLeast(15)
+
+        fun readGlobalLb(context: Context): Boolean {
+            val sp = context.applicationContext.getSharedPreferences(SERVICE_MIRROR_PREFS, Context.MODE_PRIVATE)
+            return if (sp.contains("globalLb")) sp.getBoolean("globalLb", false) else WU.defaultGlobalUnit() == "lb"
+        }
+
+        fun readPerExerciseUnit(context: Context): Boolean =
+            context.applicationContext.getSharedPreferences(SERVICE_MIRROR_PREFS, Context.MODE_PRIVATE)
+                .getBoolean("perExerciseUnit", false)
+
+        fun readExerciseUnits(context: Context): Map<String, String> {
+            val raw = context.applicationContext.getSharedPreferences(SERVICE_MIRROR_PREFS, Context.MODE_PRIVATE)
+                .getString("exerciseUnits", null) ?: return emptyMap()
+            return runCatching { Json { ignoreUnknownKeys = true }.decodeFromString<Map<String, String>>(raw) }
+                .getOrDefault(emptyMap())
+        }
+
+        fun readCustomPartMap(context: Context): Map<String, String> {
+            val raw = context.applicationContext.getSharedPreferences(SERVICE_MIRROR_PREFS, Context.MODE_PRIVATE)
+                .getString("customPartMap", null) ?: return emptyMap()
+            return runCatching { Json { ignoreUnknownKeys = true }.decodeFromString<Map<String, String>>(raw) }
+                .getOrDefault(emptyMap())
+        }
     }
 }
