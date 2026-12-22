@@ -11,6 +11,7 @@ import com.kaigreen.xtraining.service.RestTimerService
 import com.kaigreen.xtraining.service.RestTimerState
 import com.kaigreen.xtraining.service.StepSampleWorker
 import com.kaigreen.xtraining.ui.log.EntryFlowLogic
+import com.kaigreen.xtraining.ui.log.WorkoutSummary
 import com.kaigreen.xtraining.ui.theme.UndoItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,6 +24,15 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.math.ceil
 import kotlin.math.max
+
+/** 练完小结弹窗状态（支持刚练完确认与首页只读查看两种模式） */
+data class PendingSummaryState(
+    val workout: Workout,
+    val summary: WorkoutSummary,
+    val mood: Int?,
+    val note: String,
+    val readOnly: Boolean
+)
 
 /** 清空数据后在弹窗关闭前可供一键撤销的快照（C9） */
 data class ClearDataUndoSnapshot(
@@ -51,7 +61,9 @@ data class UiState(
     val pickedParts: List<String>? = null,
     val hasDraft: Boolean = false,
     val activeDraft: Workout? = null,
+    val activeTimedRun: ActiveTimedRun? = null,
     val editingExistingOriginal: Workout? = null,
+    val pendingSummary: PendingSummaryState? = null,
     val activeSetId: String? = null,
     val logUndoItem: UndoItem? = null,
     val scrollToExerciseId: String? = null,
@@ -141,7 +153,10 @@ data class UiState(
         val bestByEx = mutableMapOf<String, Pair<Double, String>>()
         for (w in workouts.sortedBy { it.date }) {
             for (ex in w.exercises) {
-                if (ex.isCardio(settings.customPartMap) || ex.name.isBlank()) continue
+                if (ex.isCardio(settings.customPartMap) ||
+                    TimedExercise.isTimed(ex.name, settings.timedMap, settings.customPartMap) ||
+                    ex.name.isBlank()
+                ) continue
                 val b = ProgressJudge.best(ex.sets)?.weight ?: 0.0
                 if (b <= 0.0) continue
                 val old = bestByEx[ex.name]
@@ -203,10 +218,12 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
     private val _autoRestFired = MutableStateFlow<Set<String>>(emptySet())
     private val _logUndoItem = MutableStateFlow<UndoItem?>(null)
     private val _scrollToExerciseId = MutableStateFlow<String?>(null)
+    private val _pendingSummary = MutableStateFlow<PendingSummaryState?>(null)
 
     private var draftSaveJob: Job? = null
     private var restSyncJob: Job? = null
     private var scrollToExJob: Job? = null
+    private var isCommittingSummary: Boolean = false
 
     private val dbCombined = combine(
         dao.observeWorkouts().mapWorkouts(),
@@ -249,9 +266,11 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         _lastRestTrigger,
         _autoRestFired,
         _logUndoItem,
-        _scrollToExerciseId
-    ) { lastEx, trig, fired, undo, scrollEx ->
-        FlowTrackBundle(lastEx, trig, fired, undo, scrollEx)
+        combine(_scrollToExerciseId, activeWorkoutRepo.activeTimedRun, _pendingSummary) { scrollEx, timedRun, summary ->
+            Triple(scrollEx, timedRun, summary)
+        }
+    ) { lastEx, trig, fired, undo, extra ->
+        FlowTrackBundle(lastEx, trig, fired, undo, extra.first, extra.second, extra.third)
     }
 
     private val logSheetOverlay = combine(
@@ -316,7 +335,9 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
             pickedParts = ov.picked,
             hasDraft = ov.hasDraft,
             activeDraft = ov.draft,
+            activeTimedRun = ov.track.activeTimedRun,
             editingExistingOriginal = ov.editingOriginal,
+            pendingSummary = ov.track.pendingSummary,
             activeSetId = activeSetId,
             logUndoItem = ov.track.logUndoItem,
             scrollToExerciseId = ov.track.scrollToExerciseId,
@@ -367,7 +388,9 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         val lastRestTrigger: EntryFlowLogic.RestTrigger?,
         val autoRestFired: Set<String>,
         val logUndoItem: UndoItem?,
-        val scrollToExerciseId: String?
+        val scrollToExerciseId: String?,
+        val activeTimedRun: ActiveTimedRun?,
+        val pendingSummary: PendingSummaryState?
     )
 
     private data class OverlayBundle(
@@ -633,14 +656,116 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         justDoneExId: String?,
         excludingSetId: String?
     ): EntryFlowLogic.NextRestInfo {
+        val isZh = Locale.getDefault().language.startsWith("zh")
         return EntryFlowLogic.nextRestInfo(
             exercises = draft.exercises,
             justDoneExId = justDoneExId,
             excludingSetId = excludingSetId,
             customPartMap = st.settings.customPartMap,
             historyPrevSets = { exName -> st.previousSets(exName, draft.date, draft.id) },
-            isLbFor = { exName -> st.isLbFor(exName) }
+            isLbFor = { exName -> st.isLbFor(exName) },
+            timedFormatter = { ex, si, resolved ->
+                if (!TimedExercise.isTimed(ex.name, st.settings.timedMap, st.settings.customPartMap)) {
+                    null
+                } else {
+                    val prevSet = ProgressJudge.alignedPrevious(si, ex.sets, st.previousSets(ex.name, draft.date, draft.id))
+                    val sec = TimedExercise.resolvedTargetSeconds(si, ex.sets, prevSet)
+                    TimedExercise.restDisplay(sec, resolved.weightDisplay, isZh)
+                }
+            }
         )
+    }
+
+    /** 开始某一组计时动作：同时只允许一组在计时，自动停掉组间休息，把开始时刻写入草稿并切换通知为「停，记下来」 */
+    fun startTimedRun(exId: String, setId: String, exerciseName: String, targetSec: Int) {
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        val run = ActiveTimedRun(
+            exId = exId,
+            setId = setId,
+            exerciseName = exerciseName,
+            startedWallMs = nowWall,
+            startedElapsedMs = nowElapsed,
+            targetSec = targetSec.coerceAtLeast(1)
+        )
+        // 开始计时会停掉休息，再切换为计时通知
+        activeWorkoutRepo.setActiveTimedRun(run, persistDraftNow = _editingOriginal.value == null)
+        RestTimerService.startTimedSet(
+            context = getApplication(),
+            exerciseName = exerciseName,
+            targetSec = run.targetSec,
+            startedAtMs = nowWall
+        )
+    }
+
+    /** 重置当前正在计时的那一组 */
+    fun resetTimedRun() {
+        val cur = activeWorkoutRepo.activeTimedRun.value ?: return
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        val restarted = cur.copy(startedWallMs = nowWall, startedElapsedMs = nowElapsed)
+        activeWorkoutRepo.setActiveTimedRun(restarted, persistDraftNow = _editingOriginal.value == null)
+        RestTimerService.startTimedSet(
+            context = getApplication(),
+            exerciseName = restarted.exerciseName,
+            targetSec = restarted.targetSec,
+            startedAtMs = nowWall
+        )
+    }
+
+    /** 「停，记下来」：计算准确秒数写入 SetRow.r，打勾，清计时，开始下一轮休息 */
+    fun stopTimedRunAndSave() {
+        val st = uiState.value
+        val draft = activeWorkoutRepo.activeDraft.value ?: return
+        val isZh = Locale.getDefault().language.startsWith("zh")
+        val completed = activeWorkoutRepo.stopTimedRunAndComplete(
+            today = draft.date,
+            customPartMap = st.settings.customPartMap,
+            historyPrevSets = { exName -> st.previousSets(exName, draft.date, draft.id) },
+            isLbFor = { exName -> st.isLbFor(exName) },
+            timedFormatter = { ex, si, resolved ->
+                if (!TimedExercise.isTimed(ex.name, st.settings.timedMap, st.settings.customPartMap)) {
+                    null
+                } else {
+                    val prevSet = ProgressJudge.alignedPrevious(si, ex.sets, st.previousSets(ex.name, draft.date, draft.id))
+                    val sec = TimedExercise.resolvedTargetSeconds(si, ex.sets, prevSet)
+                    TimedExercise.restDisplay(sec, resolved.weightDisplay, isZh)
+                }
+            }
+        ) ?: return
+
+        _autoRestFired.value = _autoRestFired.value + completed.completedSetId
+        _lastDoneExerciseId.value = completed.completedExerciseId
+        _lastRestTrigger.value = EntryFlowLogic.RestTrigger(
+            exId = completed.completedExerciseId,
+            setId = completed.completedSetId,
+            byCheck = true
+        )
+        RestTimerService.start(
+            context = getApplication(),
+            seconds = st.settings.restPresetSec,
+            exerciseName = completed.completedExerciseName,
+            fromTrigger = true,
+            nextInfo = completed.nextInfo,
+            pendingUncheckedSetId = null
+        )
+    }
+
+    /** 静默收尾当前计时（收起页面、删动作、清空草稿、切换按次数记时调用，不留残留计时） */
+    fun cancelActiveTimedRun() {
+        if (activeWorkoutRepo.activeTimedRun.value != null) {
+            activeWorkoutRepo.setActiveTimedRun(null, persistDraftNow = _editingOriginal.value == null)
+            if (RestTimerService.state.value.timedRunning) {
+                RestTimerService.endWorkoutSession(getApplication())
+            }
+        }
+    }
+
+    fun setTimedExercise(exName: String, timed: Boolean) {
+        if (!timed && activeWorkoutRepo.activeTimedRun.value?.exerciseName == exName) {
+            cancelActiveTimedRun()
+        }
+        viewModelScope.launch { settingsStore.setTimedExercise(exName, timed) }
     }
 
     /**
@@ -755,8 +880,11 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
-    /** 删除整个动作（带局部撤销） */
+    /** 删除整个动作（带局部撤销；若正在计该动作则先收尾计时） */
     fun deleteExerciseWithUndo(exId: String) {
+        if (activeWorkoutRepo.activeTimedRun.value?.exId == exId) {
+            cancelActiveTimedRun()
+        }
         val draft = activeWorkoutRepo.activeDraft.value ?: return
         val isZh = Locale.getDefault().language.startsWith("zh")
         val result = EntryFlowLogic.deleteExercise(
@@ -860,13 +988,14 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         clearDraftWithUndo()
     }
 
-    /** 点「收起 / 取消」（新训练）保留草稿与通知直接关面板；点「关闭」（编辑旧训练）若有改动自动保存 */
+    /** 点「收起 / 取消」（新训练）收尾计时并保留草稿与休息通知；点「关闭」（编辑旧训练）若有改动自动保存 */
     fun dismissLogSheet() {
+        cancelActiveTimedRun()
         val cur = activeWorkoutRepo.activeDraft.value
         val orig = _editingOriginal.value
         if (orig != null && cur != null) {
             if (cur != orig) {
-                commitWorkoutInternal(cur, clearDraft = false, showToastMsg = false, endRestSession = false)
+                commitWorkoutInternal(cur, clearDraft = false, showToastMsg = false, endRestSession = false, markTodayDone = false)
             }
         } else if (cur != null) {
             flushDraftImmediately()
@@ -875,26 +1004,158 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
         _showLogSheet.value = false
     }
 
+    /**
+     * 点保存的严格顺序（4.2）：
+     * 1. 先停计时（若有正在计时的动作，把秒数写入该组并打勾）
+     * 2. 存草稿
+     * 3. 若日期是今天、今天还没标记练完、且至少完成一组力量或计时动作 → 算小结并展示（此时尚未提交到数据库！）
+     * 4. 改旧训练 / 只有有氧 / 一组没做 → 直接保存关闭
+     */
     fun saveAndCloseLogSheet() {
+        val st = uiState.value
+        if (activeWorkoutRepo.activeTimedRun.value != null) {
+            val cur = activeWorkoutRepo.activeDraft.value
+            if (cur != null) {
+                activeWorkoutRepo.stopTimedRunAndComplete(
+                    today = cur.date,
+                    customPartMap = st.settings.customPartMap,
+                    historyPrevSets = { exName -> st.previousSets(exName, cur.date, cur.id) },
+                    isLbFor = { exName -> st.isLbFor(exName) }
+                )
+            } else {
+                cancelActiveTimedRun()
+            }
+            if (RestTimerService.state.value.timedRunning) {
+                RestTimerService.endWorkoutSession(getApplication())
+            }
+        }
         val cur = activeWorkoutRepo.activeDraft.value ?: run {
             _showLogSheet.value = false
             return
         }
+        if (_editingOriginal.value == null) {
+            activeWorkoutRepo.persistCurrentDraftNow()
+        }
+
+        val shouldShowSummary = _editingOriginal.value == null &&
+            WorkoutSummary.shouldPresent(
+                workout = cur,
+                doneDays = st.settings.doneDays,
+                today = st.today,
+                customPartMap = st.settings.customPartMap
+            )
+
+        if (shouldShowSummary) {
+            val isZh = Locale.getDefault().language.startsWith("zh")
+            val summary = WorkoutSummary.build(
+                workout = cur,
+                history = st.workouts,
+                endSec = System.currentTimeMillis() / 1000.0,
+                customPartMap = st.settings.customPartMap,
+                timedMap = st.settings.timedMap,
+                isLbFor = { exName -> st.isLbFor(exName) },
+                isChinese = isZh
+            )
+            isCommittingSummary = false
+            _pendingSummary.value = PendingSummaryState(
+                workout = cur,
+                summary = summary,
+                mood = cur.mood,
+                note = cur.note,
+                readOnly = false
+            )
+            return
+        }
+
         commitWorkoutInternal(
             draft = cur,
             clearDraft = _editingOriginal.value == null,
             showToastMsg = true,
-            endRestSession = true
+            endRestSession = true,
+            markTodayDone = false
         )
         _logUndoItem.value = null
         _showLogSheet.value = false
+    }
+
+    /** 小结页点「返回修改」：什么都没提交，回到记录页 */
+    fun returnFromSummaryToEdit() {
+        val pending = _pendingSummary.value ?: return
+        _pendingSummary.value = null
+        if (pending.readOnly) {
+            // 首页只读小结左上角「编辑」→ 打开该训练编辑面板
+            openExistingWorkoutSheet(pending.workout)
+        }
+    }
+
+    fun updatePendingSummaryMood(mood: Int?) {
+        val cur = _pendingSummary.value ?: return
+        if (cur.readOnly) return
+        _pendingSummary.value = cur.copy(mood = mood)
+        activeWorkoutRepo.updateActiveWorkout(persistDraftNow = _editingOriginal.value == null) { w ->
+            w.copy(mood = mood)
+        }
+    }
+
+    fun updatePendingSummaryNote(note: String) {
+        val cur = _pendingSummary.value ?: return
+        if (cur.readOnly) return
+        _pendingSummary.value = cur.copy(note = note)
+        activeWorkoutRepo.updateActiveWorkout(persistDraftNow = _editingOriginal.value == null) { w ->
+            w.copy(note = note)
+        }
+    }
+
+    /** 小结页点「完成」（或只读模式点「关闭」）：连点两次只保存一次、健身房只打卡一次 */
+    fun confirmPendingSummary() {
+        val pending = _pendingSummary.value ?: return
+        if (pending.readOnly) {
+            _pendingSummary.value = null
+            return
+        }
+        if (isCommittingSummary) return
+        isCommittingSummary = true
+        val toCommit = pending.workout.copy(mood = pending.mood, note = pending.note)
+        _pendingSummary.value = null
+        _logUndoItem.value = null
+        _showLogSheet.value = false
+        commitWorkoutInternal(
+            draft = toCommit,
+            clearDraft = true,
+            showToastMsg = true,
+            endRestSession = true,
+            markTodayDone = true
+        )
+    }
+
+    /** 从首页再看小结（只读，时长用 editedAt 算，隔几小时再看不变） */
+    fun openReadOnlySummary(workout: Workout) {
+        val st = uiState.value
+        val isZh = Locale.getDefault().language.startsWith("zh")
+        val summary = WorkoutSummary.build(
+            workout = workout,
+            history = st.workouts,
+            endSec = workout.editedAt,
+            customPartMap = st.settings.customPartMap,
+            timedMap = st.settings.timedMap,
+            isLbFor = { exName -> st.isLbFor(exName) },
+            isChinese = isZh
+        )
+        _pendingSummary.value = PendingSummaryState(
+            workout = workout,
+            summary = summary,
+            mood = workout.mood,
+            note = workout.note,
+            readOnly = true
+        )
     }
 
     private fun commitWorkoutInternal(
         draft: Workout,
         clearDraft: Boolean,
         showToastMsg: Boolean,
-        endRestSession: Boolean
+        endRestSession: Boolean,
+        markTodayDone: Boolean
     ) {
         val map = uiState.value.settings.customPartMap
         val cleanedExs = draft.exercises
@@ -902,43 +1163,50 @@ class XTrainingViewModel(application: Application) : AndroidViewModel(applicatio
             .filter { it.name.isNotEmpty() }
 
         viewModelScope.launch {
-            if (endRestSession) {
-                RestTimerService.endWorkoutSession(getApplication())
-            }
-            if (clearDraft) {
-                draftSaveJob?.cancel()
-                activeWorkoutRepo.clearDraft()
-                _draftRestoredBanner.value = false
-            }
-            if (cleanedExs.isEmpty() && draft.note.trim().isEmpty()) {
-                dao.deleteWorkout(draft.id)
-                activeWorkoutRepo.setActiveWorkout(null, editingExisting = false)
-                _editingOriginal.value = null
-                return@launch
-            }
-            val inferredParts = cleanedExs.mapNotNull { Parts.of(it.name, map) }
-            val mergedParts = Parts.sortParts(draft.parts + inferredParts)
-            val saved = draft.copy(
-                parts = mergedParts,
-                exercises = cleanedExs,
-                editedAt = (System.currentTimeMillis() / 1000L).toDouble()
-            )
-            dao.upsertWorkout(saved.toEntity())
-            activeWorkoutRepo.setActiveWorkout(saved, editingExisting = false)
-            _editingOriginal.value = null
-            // 打卡地球：记住 lastGym；公开 + 同意社区规则 + 今日训练自动打卡并按公开档位上传今日内容
-            saved.gym?.let { g ->
-                gymStore.checkin(
-                    workoutId = saved.id,
-                    gym = g,
-                    parts = saved.parts,
-                    date = saved.date
+            try {
+                if (endRestSession) {
+                    RestTimerService.endWorkoutSession(getApplication())
+                }
+                if (clearDraft) {
+                    draftSaveJob?.cancel()
+                    activeWorkoutRepo.clearDraft()
+                    _draftRestoredBanner.value = false
+                }
+                if (cleanedExs.isEmpty() && draft.note.trim().isEmpty()) {
+                    dao.deleteWorkout(draft.id)
+                    activeWorkoutRepo.setActiveWorkout(null, editingExisting = false)
+                    _editingOriginal.value = null
+                    return@launch
+                }
+                val inferredParts = cleanedExs.mapNotNull { Parts.of(it.name, map) }
+                val mergedParts = Parts.sortParts(draft.parts + inferredParts)
+                val saved = draft.copy(
+                    parts = mergedParts,
+                    exercises = cleanedExs,
+                    editedAt = (System.currentTimeMillis() / 1000L).toDouble()
                 )
-                gymStore.shareToday(saved)
-            }
-            if (showToastMsg) {
-                val isZh = Locale.getDefault().language.startsWith("zh")
-                showToast(if (isZh) "训练已保存" else "Workout saved")
+                dao.upsertWorkout(saved.toEntity())
+                if (markTodayDone) {
+                    settingsStore.setDoneDay(saved.date, true)
+                }
+                activeWorkoutRepo.setActiveWorkout(saved, editingExisting = false)
+                _editingOriginal.value = null
+                // 打卡地球：记住 lastGym；公开 + 同意社区规则 + 今日训练自动打卡并按公开档位上传今日内容
+                saved.gym?.let { g ->
+                    gymStore.checkin(
+                        workoutId = saved.id,
+                        gym = g,
+                        parts = saved.parts,
+                        date = saved.date
+                    )
+                    gymStore.shareToday(saved)
+                }
+                if (showToastMsg) {
+                    val isZh = Locale.getDefault().language.startsWith("zh")
+                    showToast(if (isZh) "训练已保存" else "Workout saved")
+                }
+            } finally {
+                isCommittingSummary = false
             }
         }
     }

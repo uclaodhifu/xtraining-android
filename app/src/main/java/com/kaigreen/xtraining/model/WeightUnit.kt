@@ -161,8 +161,14 @@ object WU {
         if (inLb) listOf(45.0, 35.0, 25.0, 10.0, 5.0, 2.5)
         else listOf(20.0, 15.0, 10.0, 5.0, 2.5)
 
-    /** 格式化单个动作的组摘要 */
-    fun setsSummary(ex: Exercise, inLb: Boolean, isChinese: Boolean, customPartMap: Map<String, String> = emptyMap()): String {
+    /** 格式化单个动作的组摘要（力量写重量×次数，计时动作写 1:00 · 0:55，有氧写分钟） */
+    fun setsSummary(
+        ex: Exercise,
+        inLb: Boolean,
+        isChinese: Boolean,
+        customPartMap: Map<String, String> = emptyMap(),
+        timedMap: Map<String, Boolean> = emptyMap()
+    ): String {
         if (ex.isCardio(customPartMap)) {
             val mins = ex.cardioMinutes
             return if (mins > 0) {
@@ -170,6 +176,10 @@ object WU {
             } else {
                 if (isChinese) "有氧" else "Cardio"
             }
+        }
+        if (com.kaigreen.xtraining.data.TimedExercise.isTimed(ex.name, timedMap, customPartMap)) {
+            val line = com.kaigreen.xtraining.data.TimedExercise.setsLine(ex.sets, inLb)
+            return line.ifEmpty { "—" }
         }
         val active = ex.sets.filter { it.hasContent }.ifEmpty { ex.sets }
         val shown = active.take(5).map { s ->

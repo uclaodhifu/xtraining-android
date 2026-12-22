@@ -26,6 +26,8 @@ import com.kaigreen.xtraining.ui.UiState
 import com.kaigreen.xtraining.ui.diet.DietScreen
 import com.kaigreen.xtraining.ui.globe.*
 import com.kaigreen.xtraining.ui.log.LogSheetContent
+import com.kaigreen.xtraining.ui.log.WorkoutSummary
+import com.kaigreen.xtraining.ui.log.WorkoutSummaryOverlay
 import com.kaigreen.xtraining.ui.me.ClearDataSheetContent
 import com.kaigreen.xtraining.ui.theme.XTrainingTheme
 import org.junit.Rule
@@ -742,6 +744,104 @@ class ScreenshotTest {
     @Test fun shot14_gym_page_light() = captureGymPage(dark = false, "14-gym-page-light.png")
     @Test fun shot14_gym_page_dark() = captureGymPage(dark = true, "14-gym-page-dark.png")
 
+    @OptIn(ExperimentalMaterial3Api::class)
+    private fun captureTimedLog(dark: Boolean, filename: String) {
+        val base = demoState()
+        val plankSet1 = SetRow(w = "", r = "60", done = true)
+        val plankSet2 = SetRow(w = "", r = "", done = false)
+        val plankEx = Exercise(name = "平板支撑", sets = listOf(plankSet1, plankSet2))
+        val timedWorkout = Workout(
+            id = "demo-timed",
+            date = base.today,
+            parts = listOf("腹肌"),
+            exercises = listOf(plankEx),
+            createdAt = (System.currentTimeMillis() - 12 * 60_000L).toDouble()
+        )
+        val run = ActiveTimedRun(
+            exId = plankEx.localId,
+            setId = plankSet2.localId,
+            exerciseName = "平板支撑",
+            startedWallMs = System.currentTimeMillis() - 42_000L,
+            startedElapsedMs = 0L,
+            targetSec = 60
+        )
+        val st = base.copy(
+            activeDraft = timedWorkout,
+            activeTimedRun = run,
+            activeSetId = plankSet2.localId,
+            restTimer = RestTimerState()
+        )
+        composeRule.setContent {
+            XTrainingTheme(forceDark = dark, forceChinese = true) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                ) {
+                    LogSheetContent(
+                        state = st,
+                        onDismiss = {},
+                        onSaveAndClose = {},
+                        onDeleteWorkout = {},
+                        onClearRestoredDraft = {},
+                        onUpdateDraft = {},
+                        onSetExerciseUnit = { _, _ -> },
+                        onSetPlateConfig = { _, _ -> },
+                        onTriggerAutoRest = { _, _, _ -> },
+                        onStartRest = { _, _ -> },
+                        onSelectRestPreset = {},
+                        onAdjustRest = {},
+                        onStopRest = {},
+                        staticTimedElapsedSec = 42
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage(filePath = "screenshots/$filename")
+    }
+
+    private fun captureWorkoutSummary(dark: Boolean, filename: String) {
+        val st = demoState()
+        val todayW = st.workouts.first().copy(
+            createdAt = (System.currentTimeMillis() - 55 * 60_000L).toDouble(),
+            editedAt = (System.currentTimeMillis() / 1000L).toDouble()
+        )
+        val summary = WorkoutSummary.build(
+            workout = todayW,
+            history = st.workouts.drop(1),
+            endSec = todayW.editedAt,
+            customPartMap = st.settings.customPartMap,
+            timedMap = st.settings.timedMap,
+            isLbFor = { st.isLbFor(it) },
+            isChinese = true
+        )
+        composeRule.setContent {
+            XTrainingTheme(forceDark = dark, forceChinese = true) {
+                WorkoutSummaryOverlay(
+                    summary = summary,
+                    mood = 4,
+                    note = "今天胸肌发力很稳，卧推刷新重量",
+                    globalLb = false,
+                    readOnly = false,
+                    customPartMap = st.settings.customPartMap,
+                    onMoodChange = {},
+                    onNoteChange = {},
+                    onBack = {},
+                    onConfirm = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onRoot().captureRoboImage(filePath = "screenshots/$filename")
+    }
+
     @Test fun shot15_lifter_picker_light() = captureLifterPicker(dark = false, "15-lifter-picker-light.png")
     @Test fun shot15_lifter_picker_dark() = captureLifterPicker(dark = true, "15-lifter-picker-dark.png")
+
+    // v1.3 PR 4 计时动作圆环 + 练完小结视觉验收截图（白天 / 夜间）
+    @Test fun shot16_timed_log_light() = captureTimedLog(dark = false, "16-timed-log-light.png")
+    @Test fun shot16_timed_log_dark() = captureTimedLog(dark = true, "16-timed-log-dark.png")
+    @Test fun shot17_workout_summary_light() = captureWorkoutSummary(dark = false, "17-workout-summary-light.png")
+    @Test fun shot17_workout_summary_dark() = captureWorkoutSummary(dark = true, "17-workout-summary-dark.png")
 }

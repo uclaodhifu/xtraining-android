@@ -348,6 +348,20 @@ class MainActivity : ComponentActivity() {
                     onDismissLogUndo = viewModel::dismissLogUndo,
                     onConsumeScrollToExercise = viewModel::consumeScrollToExercise,
                     onSetCustomPart = viewModel::setCustomPart,
+                    onStartTimedRun = { exId, setId, exName, targetSec ->
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        viewModel.startTimedRun(exId, setId, exName, targetSec)
+                    },
+                    onResetTimedRun = viewModel::resetTimedRun,
+                    onStopTimedRun = viewModel::stopTimedRunAndSave,
+                    onSetTimedExercise = viewModel::setTimedExercise,
+                    onOpenReadOnlySummary = viewModel::openReadOnlySummary,
+                    onReturnFromSummaryToEdit = viewModel::returnFromSummaryToEdit,
+                    onUpdateSummaryMood = viewModel::updatePendingSummaryMood,
+                    onUpdateSummaryNote = viewModel::updatePendingSummaryNote,
+                    onConfirmSummary = viewModel::confirmPendingSummary,
                     onSetExerciseUnit = viewModel::setExerciseUnit,
                     onSetPlateConfig = viewModel::setPlateConfig,
                     onSetExerciseTarget = viewModel::setExerciseTarget,

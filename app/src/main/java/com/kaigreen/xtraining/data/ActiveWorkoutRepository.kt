@@ -20,8 +20,12 @@ class ActiveWorkoutRepository(
     private val draftStore: EntryDraftStore
 ) {
     private val lock = Any()
-    private val _activeDraft = MutableStateFlow<Workout?>(draftStore.load())
+    private val initialPair = draftStore.loadWithTimedRun()
+    private val _activeDraft = MutableStateFlow<Workout?>(initialPair?.first)
     val activeDraft: StateFlow<Workout?> = _activeDraft.asStateFlow()
+
+    private val _activeTimedRun = MutableStateFlow<ActiveTimedRun?>(initialPair?.second)
+    val activeTimedRun: StateFlow<ActiveTimedRun?> = _activeTimedRun.asStateFlow()
 
     private val _hasDraft = MutableStateFlow(draftStore.hasDraft())
     val hasDraft: StateFlow<Boolean> = _hasDraft.asStateFlow()
@@ -32,20 +36,31 @@ class ActiveWorkoutRepository(
     private val completedFromNotifKeys = LinkedHashSet<String>()
 
     fun refreshFromDisk(today: String = Day.today): Workout? = synchronized(lock) {
-        val loaded = draftStore.load(today)
+        val loaded = draftStore.loadWithTimedRun(today)
         if (!_isEditingExisting.value) {
-            _activeDraft.value = loaded
+            _activeDraft.value = loaded?.first
+            _activeTimedRun.value = loaded?.second
         }
         _hasDraft.value = draftStore.hasDraft(today)
-        loaded
+        loaded?.first
     }
 
     fun setActiveWorkout(workout: Workout?, editingExisting: Boolean, persistDraftNow: Boolean = false) = synchronized(lock) {
         _isEditingExisting.value = editingExisting
         _activeDraft.value = workout
+        if (workout == null) _activeTimedRun.value = null
         if (!editingExisting && persistDraftNow && workout != null) {
-            draftStore.save(workout)
+            draftStore.save(workout, _activeTimedRun.value)
             _hasDraft.value = draftStore.hasDraft(workout.date)
+        }
+    }
+
+    fun setActiveTimedRun(run: ActiveTimedRun?, persistDraftNow: Boolean = true) = synchronized(lock) {
+        _activeTimedRun.value = run
+        val cur = _activeDraft.value
+        if (cur != null && !_isEditingExisting.value && persistDraftNow) {
+            draftStore.save(cur, run)
+            _hasDraft.value = draftStore.hasDraft(cur.date)
         }
     }
 
@@ -56,8 +71,16 @@ class ActiveWorkoutRepository(
         val cur = _activeDraft.value ?: return null
         val next = transform(cur)
         _activeDraft.value = next
+        // 如果正在计时的动作或组被删了，立即清除计时状态
+        val curRun = _activeTimedRun.value
+        if (curRun != null) {
+            val stillExists = next.exercises.any { ex ->
+                ex.localId == curRun.exId && ex.sets.any { it.localId == curRun.setId }
+            }
+            if (!stillExists) _activeTimedRun.value = null
+        }
         if (!_isEditingExisting.value && persistDraftNow) {
-            draftStore.save(next)
+            draftStore.save(next, _activeTimedRun.value)
             _hasDraft.value = draftStore.hasDraft(next.date)
         }
         next
@@ -66,7 +89,7 @@ class ActiveWorkoutRepository(
     fun persistCurrentDraftNow() = synchronized(lock) {
         val cur = _activeDraft.value ?: return
         if (!_isEditingExisting.value) {
-            draftStore.save(cur)
+            draftStore.save(cur, _activeTimedRun.value)
             _hasDraft.value = draftStore.hasDraft(cur.date)
         }
     }
@@ -74,10 +97,74 @@ class ActiveWorkoutRepository(
     fun clearDraft() = synchronized(lock) {
         draftStore.clear()
         completedFromNotifKeys.clear()
+        _activeTimedRun.value = null
         _hasDraft.value = false
         if (!_isEditingExisting.value) {
             _activeDraft.value = null
         }
+    }
+
+    /**
+     * 停止正在进行的计时动作并记录秒数 + 打勾（UI「停，记下来」与通知按钮共用）：
+     * - 秒数写入 SetRow.r，done = true，清掉 activeTimedRun
+     * - 返回 NotificationCompletionResult 供立即开启下一轮组间休息
+     */
+    fun stopTimedRunAndComplete(
+        nowWallMs: Long = System.currentTimeMillis(),
+        nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime(),
+        today: String = Day.today,
+        customPartMap: Map<String, String> = emptyMap(),
+        historyPrevSets: (String) -> List<SetRow>? = { null },
+        isLbFor: (String) -> Boolean = { false },
+        timedFormatter: ((Exercise, Int, EntryFlowLogic.ResolvedSetTarget) -> String?)? = null
+    ): EntryFlowLogic.NotificationCompletionResult? = synchronized(lock) {
+        val pair = if (_activeDraft.value != null) {
+            _activeDraft.value!! to _activeTimedRun.value
+        } else {
+            draftStore.loadWithTimedRun(today) ?: return null
+        }
+        val workout = pair.first
+        val run = pair.second ?: return null
+        val xi = workout.exercises.indexOfFirst { it.localId == run.exId }
+        if (xi < 0) {
+            _activeTimedRun.value = null
+            return null
+        }
+        val ex = workout.exercises[xi]
+        val si = ex.sets.indexOfFirst { it.localId == run.setId }
+        if (si < 0) {
+            _activeTimedRun.value = null
+            return null
+        }
+        val sec = run.elapsedSeconds(nowWallMs = nowWallMs, nowElapsedMs = nowElapsedMs)
+        val updatedSets = ex.sets.toMutableList()
+        updatedSets[si] = updatedSets[si].copy(r = sec.toString(), done = true)
+        val updatedExs = workout.exercises.toMutableList().also { it[xi] = ex.copy(sets = updatedSets) }
+        val updatedWorkout = workout.copy(exercises = updatedExs)
+
+        _activeTimedRun.value = null
+        _activeDraft.value = updatedWorkout
+        if (!_isEditingExisting.value) {
+            draftStore.save(updatedWorkout, null)
+            _hasDraft.value = draftStore.hasDraft(updatedWorkout.date)
+        }
+
+        val nextInfo = EntryFlowLogic.nextRestInfo(
+            exercises = updatedExs,
+            justDoneExId = ex.localId,
+            excludingSetId = null,
+            customPartMap = customPartMap,
+            historyPrevSets = historyPrevSets,
+            isLbFor = isLbFor,
+            timedFormatter = timedFormatter
+        )
+        EntryFlowLogic.NotificationCompletionResult(
+            updatedExercises = updatedExs,
+            completedExerciseId = ex.localId,
+            completedExerciseName = ex.name,
+            completedSetId = run.setId,
+            nextInfo = nextInfo
+        )
     }
 
     /**
@@ -127,7 +214,7 @@ class ActiveWorkoutRepository(
         val updatedWorkout = workout.copy(exercises = res.updatedExercises)
         _activeDraft.value = updatedWorkout
         if (!_isEditingExisting.value) {
-            draftStore.save(updatedWorkout)
+            draftStore.save(updatedWorkout, _activeTimedRun.value)
             _hasDraft.value = draftStore.hasDraft(updatedWorkout.date)
         }
         res
