@@ -127,7 +127,7 @@ object BodyFigurePaths {
         return out
     }
 
-    fun buildScaledPath(cmds: List<Cmd>, sx: Float, sy: Float): Path {
+    internal fun buildScaledPath(cmds: List<Cmd>, sx: Float, sy: Float): Path {
         val path = Path()
         for (c in cmds) {
             when (c) {
