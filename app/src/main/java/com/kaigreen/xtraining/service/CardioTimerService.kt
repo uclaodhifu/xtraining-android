@@ -8,10 +8,12 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.kaigreen.xtraining.MainActivity
 import com.kaigreen.xtraining.data.*
+import com.kaigreen.xtraining.model.Day
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.Locale
@@ -59,32 +61,40 @@ class CardioTimerService : Service() {
             }
 
             ACTION_TOGGLE_PAUSE -> {
+                // 只有通知栏按钮走这里；App 内的暂停已经改好状态，走 ACTION_REFRESH，避免切换两次
                 val cur = restoreStateFromPrefs(this)
                 if (cur.active) {
-                    val nowWall = System.currentTimeMillis()
-                    val nowElapsed = SystemClock.elapsedRealtime()
-                    val next = if (cur.paused) {
-                        CardioMath.resume(cur, nowWall, nowElapsed)
-                    } else {
-                        CardioMath.pause(cur, nowWall, nowElapsed)
-                    }
+                    val next = toggled(cur)
                     persistAndPublish(this, next)
                     startForegroundWithNotification(next)
+                    if (monitorJob?.isActive != true) startMonitorLoop()
+                }
+            }
+
+            ACTION_REFRESH -> {
+                val cur = restoreStateFromPrefs(this)
+                if (cur.active) {
+                    startForegroundWithNotification(cur)
+                    if (monitorJob?.isActive != true) startMonitorLoop()
                 }
             }
 
             ACTION_END_FROM_NOTIF -> {
-                // 通知栏点「结束」：把当前会话先标记暂停并通知 UI/ViewModel 落盘保存
+                // 通知栏点「结束」：先把结果写进磁盘，界面在就立即存进训练，不在就等下次打开时补存
                 val cur = restoreStateFromPrefs(this)
                 if (cur.active) {
                     val nowWall = System.currentTimeMillis()
                     val nowElapsed = SystemClock.elapsedRealtime()
                     val paused = if (cur.paused) cur else CardioMath.pause(cur, nowWall, nowElapsed)
                     val elapsedSec = CardioMath.activeElapsedSec(paused, nowWall, nowElapsed)
-                    _pendingNotificationFinish.value = CardioFinishRequest(
-                        sessionId = paused.sessionId,
-                        sport = paused.sport,
-                        elapsedSec = elapsedSec
+                    publishPendingFinish(
+                        this,
+                        CardioFinishRequest(
+                            sessionId = paused.sessionId,
+                            sport = paused.sport,
+                            elapsedSec = elapsedSec,
+                            day = Day.today
+                        )
                     )
                 }
                 stopAndClear()
@@ -202,10 +212,12 @@ class CardioTimerService : Service() {
         super.onDestroy()
     }
 
+    @Serializable
     data class CardioFinishRequest(
         val sessionId: String,
         val sport: CardioSportKind,
-        val elapsedSec: Int
+        val elapsedSec: Int,
+        val day: String
     )
 
     companion object {
@@ -217,10 +229,12 @@ class CardioTimerService : Service() {
 
         private const val PREFS_NAME = "xt_cardio_session"
         private const val KEY_STATE = "state_json"
+        private const val KEY_PENDING_FINISH = "pending_finish_json"
         private const val KEY_LAST_SPORT = "last_sport_id"
 
         const val ACTION_START = "com.kaigreen.xtraining.CARDIO_START"
         const val ACTION_TOGGLE_PAUSE = "com.kaigreen.xtraining.CARDIO_TOGGLE_PAUSE"
+        const val ACTION_REFRESH = "com.kaigreen.xtraining.CARDIO_REFRESH"
         const val ACTION_END_FROM_NOTIF = "com.kaigreen.xtraining.CARDIO_END_NOTIF"
         const val ACTION_STOP_CLEAR = "com.kaigreen.xtraining.CARDIO_STOP_CLEAR"
 
@@ -239,8 +253,44 @@ class CardioTimerService : Service() {
         private val _pendingNotificationFinish = MutableStateFlow<CardioFinishRequest?>(null)
         val pendingNotificationFinish: StateFlow<CardioFinishRequest?> = _pendingNotificationFinish.asStateFlow()
 
-        fun consumeNotificationFinish() {
+        private fun prefs(context: Context) =
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+        /** commit 而不是 apply：点完「结束」服务就停了，进程随时可能被杀 */
+        private fun publishPendingFinish(context: Context, req: CardioFinishRequest) {
+            prefs(context).edit().putString(KEY_PENDING_FINISH, json.encodeToString(req)).commit()
+            _pendingNotificationFinish.value = req
+        }
+
+        private val claimedFinishIds = mutableSetOf<String>()
+
+        /** 同一次有氧只让一个界面去存，避免重复入库；进程被杀后重新可领，磁盘待办仍在 */
+        @Synchronized
+        fun claimFinish(sessionId: String): Boolean = sessionId.isBlank() || claimedFinishIds.add(sessionId)
+
+        @Synchronized
+        fun releaseFinish(sessionId: String) {
+            claimedFinishIds.remove(sessionId)
+        }
+
+        /** 存进训练之后才调用 */
+        fun consumeNotificationFinish(context: Context) {
+            prefs(context).edit().remove(KEY_PENDING_FINISH).commit()
             _pendingNotificationFinish.value = null
+        }
+
+        /** 单测专用：模拟进程被杀后内存状态清空 */
+        internal fun forgetInMemoryForTest() {
+            _state.value = CardioSessionState()
+            _pendingNotificationFinish.value = null
+            claimedFinishIds.clear()
+        }
+
+        private fun toggled(cur: CardioSessionState): CardioSessionState {
+            val nowWall = System.currentTimeMillis()
+            val nowElapsed = SystemClock.elapsedRealtime()
+            return if (cur.paused) CardioMath.resume(cur, nowWall, nowElapsed)
+            else CardioMath.pause(cur, nowWall, nowElapsed)
         }
 
         fun ensureChannel(context: Context) {
@@ -289,6 +339,11 @@ class CardioTimerService : Service() {
         fun restoreIfNeeded(context: Context): CardioSessionState {
             val restored = restoreStateFromPrefs(context)
             _state.value = restored
+            if (_pendingNotificationFinish.value == null) {
+                _pendingNotificationFinish.value = prefs(context).getString(KEY_PENDING_FINISH, null)?.let { raw ->
+                    runCatching { json.decodeFromString<CardioFinishRequest>(raw) }.getOrNull()
+                }
+            }
             return restored
         }
 
@@ -328,13 +383,18 @@ class CardioTimerService : Service() {
         fun togglePause(context: Context) {
             val cur = _state.value.takeIf { it.active } ?: restoreStateFromPrefs(context)
             if (!cur.active) return
-            val nowWall = System.currentTimeMillis()
-            val nowElapsed = SystemClock.elapsedRealtime()
-            val next = if (cur.paused) CardioMath.resume(cur, nowWall, nowElapsed)
-            else CardioMath.pause(cur, nowWall, nowElapsed)
-            persistAndPublish(context, next)
-            val intent = Intent(context, CardioTimerService::class.java).apply { action = ACTION_TOGGLE_PAUSE }
+            persistAndPublish(context, toggled(cur))
+            val intent = Intent(context, CardioTimerService::class.java).apply { action = ACTION_REFRESH }
             runCatching { context.startService(intent) }
+        }
+
+        /** 撤销「清空数据」时恢复被一起清掉的有氧计时（按原开始时刻继续） */
+        fun resumeSession(context: Context, session: CardioSessionState) {
+            if (!session.active || restoreStateFromPrefs(context).active) return
+            persistAndPublish(context, session)
+            runCatching {
+                ContextCompat.startForegroundService(context, Intent(context, CardioTimerService::class.java))
+            }
         }
 
         fun stopAndClear(context: Context) {

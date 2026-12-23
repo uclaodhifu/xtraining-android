@@ -37,6 +37,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kaigreen.xtraining.data.AutoRest
 import com.kaigreen.xtraining.data.OverloadEngine
 import com.kaigreen.xtraining.data.PetalSlice
 import com.kaigreen.xtraining.data.ProgressColors
@@ -570,7 +571,9 @@ private fun StrengthOverloadTab(
                         if (exTargetKg == null && targetInfo != null &&
                             (targetInfo.kind == ProgressJudge.TargetKind.ADD_WEIGHT || targetInfo.kind == ProgressJudge.TargetKind.DELOAD)
                         ) {
-                            val lastHistorySets = OverloadEngine.historySetsForExercise(state.workouts, sum.name).lastOrNull()
+                            val lastHistorySets = OverloadEngine.historySetsForExercise(
+                                state.workouts, sum.name, customPartMap = state.settings.customPartMap
+                            ).lastOrNull()
                             val workingCount = lastHistorySets?.let { ProgressJudge.scoredSets(it).size } ?: 1
                             Spacer(Modifier.height(4.dp))
                             Text(
@@ -616,8 +619,8 @@ private fun StrengthOverloadTab(
                 Spacer(Modifier.height(10.dp))
                 shownWorkouts.forEachIndexed { idx, w ->
                     if (idx > 0) GlassDivider(modifier = Modifier.padding(vertical = 10.dp))
-                    val setsCount = w.setCount(state.settings.customPartMap)
-                    val volDisp = WU.displayVolume(w.volume, state.settings.globalLb)
+                    val setsCount = AutoRest.doneSetCount(w, state.settings.customPartMap)
+                    val volDisp = WU.displayVolume(AutoRest.doneVolumeKg(w, state.settings.customPartMap, state.settings.timedMap), state.settings.globalLb)
                     val volUnit = if (state.settings.globalLb) "lb" else "kg"
                     val partText = w.parts.ifEmpty {
                         w.exercises.mapNotNull { Parts.of(it.name, state.settings.customPartMap) }.distinct()
@@ -746,7 +749,7 @@ private fun StrengthOverloadTab(
                             )
                         }
                         Text(
-                            text = item.valueText,
+                            text = if (isZh) item.valueText else item.valueTextEn,
                             color = if (item.ok) p.trendUp else p.trendDown,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,

@@ -202,8 +202,14 @@ fun SwipeToDeleteRow(
 
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Main)
-                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                            val change = event.changes.firstOrNull { it.id == pointerId }
+                            if (change == null) {
+                                cancelled = true
+                                break
+                            }
                             if (!change.pressed) {
+                                // 系统取消手势（来电、系统手势接管）时 Compose 补发的抬手事件是已消费的，不能当成松手
+                                if (change.isConsumed) cancelled = true
                                 break
                             }
                             if (change.isConsumed) {

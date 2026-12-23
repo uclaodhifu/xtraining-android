@@ -8,6 +8,7 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -170,6 +171,11 @@ fun RootScreen(
     var showDietOverlay by remember { mutableStateOf(false) }
     var showGlobeOverlay by remember { mutableStateOf(false) }
     var showStartOverlay by remember { mutableStateOf(false) }
+    val startOverlayState = rememberSaveableStateHolder()
+    LaunchedEffect(showStartOverlay) {
+        // 真正离开开始训练页后，下次进来重新按今天的计划选
+        if (!showStartOverlay) startOverlayState.removeState("start")
+    }
     var showCardioOverlay by remember { mutableStateOf(false) }
     var openGymPageId by remember { mutableStateOf<String?>(null) }
     var openExerciseDetail by remember { mutableStateOf<ExerciseInfo?>(null) }
@@ -235,7 +241,7 @@ fun RootScreen(
                 )
             }
 
-            showStartOverlay -> {
+            showStartOverlay -> startOverlayState.SaveableStateProvider("start") {
                 StartTrainingScreen(
                     state = state,
                     initialParts = chosenParts,

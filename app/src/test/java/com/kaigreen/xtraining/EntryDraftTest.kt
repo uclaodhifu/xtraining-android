@@ -67,7 +67,8 @@ class EntryDraftTest {
     fun staleDraftFromPreviousDayIsAutoCleared() {
         val dir = tempFolder.newFolder("draft2")
         val prefs = MemoryPrefs()
-        val store = EntryDraftStore(dir, prefs)
+        var now = System.currentTimeMillis()
+        val store = EntryDraftStore(dir, prefs) { now }
 
         val yesterdayWorkout = Workout(
             id = "draft-old",
@@ -78,7 +79,11 @@ class EntryDraftTest {
         store.save(yesterdayWorkout)
 
         assertTrue(store.hasDraft("2026-12-14"))
-        // 隔天检查轻量 hasDraft 应自动清理
+        // 刚过零点还在练：继续保留
+        assertTrue(store.hasDraft("2026-12-15"))
+        assertEquals("draft-old", store.load("2026-12-15")?.id)
+        // 过了 6 小时再打开，或隔了不止一天：自动清理
+        now += EntryDraftStore.CROSS_MIDNIGHT_KEEP_MS + 60_000L
         assertFalse(store.hasDraft("2026-12-15"))
         assertNull(store.load("2026-12-15"))
     }

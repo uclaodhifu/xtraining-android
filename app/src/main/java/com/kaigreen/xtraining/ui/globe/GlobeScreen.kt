@@ -88,6 +88,25 @@ object GlobeLabelAvoidance {
             bottom = anchorY + below
         )
     }
+
+    /** 像素小人那一条（在标注圆点上方） */
+    fun figuresRect(anchorX: Float, anchorY: Float, densityPxPerDp: Float): Rect = Rect(
+        left = anchorX - 32f * densityPxPerDp,
+        top = anchorY - 98f * densityPxPerDp,
+        right = anchorX + 32f * densityPxPerDp,
+        bottom = anchorY - 46f * densityPxPerDp
+    )
+
+    /** 圆点 + 名称 / 人数 + 城市名那一块（不含小人） */
+    fun pinBodyRect(anchorX: Float, anchorY: Float, isCluster: Boolean, densityPxPerDp: Float): Rect {
+        val halfW = (if (isCluster) 42f else 62f) * densityPxPerDp
+        return Rect(
+            left = anchorX - halfW,
+            top = anchorY - 48f * densityPxPerDp,
+            right = anchorX + halfW,
+            bottom = anchorY + 28f * densityPxPerDp
+        )
+    }
 }
 
 /**
@@ -275,9 +294,19 @@ fun GlobeScreen(
     val clusters = remember(gyms, proj, clusterThresholdPx) {
         GlobeClusterEngine.cluster(gyms, proj, clusterThresholdPx)
     }
-    val figureGymIds = remember(clusters, range, curZoom) {
+    val densityPxPerDp = with(density) { 1.dp.toPx() }
+    val figureGymIds = remember(clusters, range, curZoom, densityPxPerDp) {
         clusters
             .filter { it.gyms.size == 1 }
+            // 小人会压到旁边标注的文字时先不画，放大后自然分开再显示
+            .filter { c ->
+                val figures = GlobeLabelAvoidance.figuresRect(c.pt.x.toFloat(), c.pt.y.toFloat(), densityPxPerDp)
+                clusters.none { o ->
+                    o !== c && GlobeLabelAvoidance.pinBodyRect(
+                        o.pt.x.toFloat(), o.pt.y.toFloat(), o.gyms.size > 1, densityPxPerDp
+                    ).overlaps(figures)
+                }
+            }
             .map { it.gyms[0] }
             .filter { it.count(range) > 0 }
             .sortedByDescending { it.count(range) }
@@ -286,7 +315,6 @@ fun GlobeScreen(
             .toSet()
     }
 
-    val densityPxPerDp = with(density) { 1.dp.toPx() }
     val avoidRects = remember(clusters, figureGymIds, densityPxPerDp) {
         clusters.map { c ->
             val tall = c.gyms.size > 1 || c.gyms[0].id in figureGymIds

@@ -13,3 +13,6 @@
 *.p12
 keystore.properties
 google-services.json
+
+# Roborazzi 截图产物（CI 会作为 artifact 上传）
+/app/screenshots

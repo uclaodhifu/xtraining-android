@@ -8,8 +8,10 @@ import com.kaigreen.xtraining.model.Cycle
 import com.kaigreen.xtraining.model.DietGoal
 import com.kaigreen.xtraining.model.PlateCfg
 import com.kaigreen.xtraining.model.WU
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -119,6 +121,14 @@ class SettingsStore(private val context: Context) {
         val XIAOMI_TIP_SHOWN = booleanPreferencesKey("xt.xiaomiStepTipShown")
     }
 
+    /**
+     * DataStore 的写入是排队的，改写那一步默认回到调用方线程（这里是主线程）执行，主线程不处理时后面的写入全得等着。
+     * 统一放到 IO 线程做，不占主线程，也不会互相卡住。
+     */
+    private suspend fun editSettings(transform: suspend (MutablePreferences) -> Unit) {
+        withContext(Dispatchers.IO) { context.settingsDataStore.edit(transform) }
+    }
+
     val settingsFlow: Flow<UserSettings> = context.settingsDataStore.data.map { p ->
         val defaultLb = WU.defaultGlobalUnit() == "lb"
         val unitStr = p[Keys.UNIT]
@@ -201,11 +211,11 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun updateNickname(name: String) {
-        context.settingsDataStore.edit { it[Keys.NICKNAME] = name.trim().take(16) }
+        editSettings { it[Keys.NICKNAME] = name.trim().take(16) }
     }
 
     suspend fun updateAvatarUri(uri: String?) {
-        context.settingsDataStore.edit {
+        editSettings {
             if (uri.isNullOrBlank()) it.remove(Keys.AVATAR_URI) else it[Keys.AVATAR_URI] = uri
         }
     }
@@ -214,16 +224,16 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setGlobalLb(lb: Boolean) {
         serviceMirrorPrefs.edit().putBoolean("globalLb", lb).apply()
-        context.settingsDataStore.edit { it[Keys.UNIT] = if (lb) "lb" else "kg" }
+        editSettings { it[Keys.UNIT] = if (lb) "lb" else "kg" }
     }
 
     suspend fun setPerExerciseUnit(enabled: Boolean) {
         serviceMirrorPrefs.edit().putBoolean("perExerciseUnit", enabled).apply()
-        context.settingsDataStore.edit { it[Keys.PER_EXERCISE_UNIT] = enabled }
+        editSettings { it[Keys.PER_EXERCISE_UNIT] = enabled }
     }
 
     suspend fun setExerciseUnit(exerciseName: String, lb: Boolean) {
-        context.settingsDataStore.edit { p ->
+        editSettings { p ->
             val current = p[Keys.EXERCISE_UNITS]?.let {
                 runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
             }?.toMutableMap() ?: mutableMapOf()
@@ -235,38 +245,38 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setAppearance(mode: AppearanceMode) {
-        context.settingsDataStore.edit { it[Keys.APPEARANCE] = mode.name }
+        editSettings { it[Keys.APPEARANCE] = mode.name }
     }
 
     suspend fun setSkin(skin: AppSkin) {
-        context.settingsDataStore.edit { it[Keys.SKIN] = skin.id }
+        editSettings { it[Keys.SKIN] = skin.id }
     }
 
     suspend fun setCycle(cycle: Cycle) {
-        context.settingsDataStore.edit { it[Keys.CYCLE] = json.encodeToString(cycle) }
+        editSettings { it[Keys.CYCLE] = json.encodeToString(cycle) }
     }
 
     suspend fun setRestPresetSec(sec: Int) {
         serviceMirrorPrefs.edit().putInt("restPresetSec", sec).apply()
-        context.settingsDataStore.edit { it[Keys.REST_SEC] = sec }
+        editSettings { it[Keys.REST_SEC] = sec }
     }
 
     suspend fun setAutoRest(enabled: Boolean) {
-        context.settingsDataStore.edit { it[Keys.AUTO_REST] = enabled }
+        editSettings { it[Keys.AUTO_REST] = enabled }
     }
 
     suspend fun setRestVibrate(enabled: Boolean) {
         serviceMirrorPrefs.edit().putBoolean("restVibrate", enabled).apply()
-        context.settingsDataStore.edit { it[Keys.REST_VIBRATE] = enabled }
+        editSettings { it[Keys.REST_VIBRATE] = enabled }
     }
 
     suspend fun setRestVoiceMode(mode: RestVoiceMode) {
         serviceMirrorPrefs.edit().putInt("restVoice", mode.raw).apply()
-        context.settingsDataStore.edit { it[Keys.REST_VOICE] = mode.raw }
+        editSettings { it[Keys.REST_VOICE] = mode.raw }
     }
 
     suspend fun setReminder(enabled: Boolean, hour: Int, minute: Int) {
-        context.settingsDataStore.edit {
+        editSettings {
             it[Keys.REMINDER_ON] = enabled
             it[Keys.REMINDER_HOUR] = hour.coerceIn(0, 23)
             it[Keys.REMINDER_MIN] = minute.coerceIn(0, 59)
@@ -274,28 +284,28 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setDietGoal(goal: DietGoal) {
-        context.settingsDataStore.edit { it[Keys.DIET_GOAL] = json.encodeToString(goal) }
+        editSettings { it[Keys.DIET_GOAL] = json.encodeToString(goal) }
     }
 
     suspend fun setStepGoal(goal: Int) {
         val clamped = ((goal.coerceIn(2000, 30000) + 250) / 500) * 500
-        context.settingsDataStore.edit { it[Keys.STEP_GOAL] = clamped }
+        editSettings { it[Keys.STEP_GOAL] = clamped }
     }
 
     suspend fun setSleepGoalMin(min: Int) {
         val clamped = ((min.coerceIn(300, 600) + 7) / 15) * 15
-        context.settingsDataStore.edit { it[Keys.SLEEP_GOAL_MIN] = clamped }
+        editSettings { it[Keys.SLEEP_GOAL_MIN] = clamped }
     }
 
     suspend fun setPlannedSleepWindow(bedMin: Int, wakeMin: Int) {
-        context.settingsDataStore.edit {
+        editSettings {
             it[Keys.SLEEP_BED_MIN] = bedMin.coerceIn(0, 1439)
             it[Keys.SLEEP_WAKE_MIN] = wakeMin.coerceIn(0, 1439)
         }
     }
 
     suspend fun toggleRestDay(day: String, isRest: Boolean) {
-        context.settingsDataStore.edit { p ->
+        editSettings { p ->
             val set = (p[Keys.REST_DAYS] ?: emptySet()).toMutableSet()
             if (isRest) set.add(day) else set.remove(day)
             p[Keys.REST_DAYS] = set
@@ -303,7 +313,7 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setDoneDay(day: String, isDone: Boolean) {
-        context.settingsDataStore.edit { p ->
+        editSettings { p ->
             val set = (p[Keys.DONE_DAYS] ?: emptySet()).toMutableSet()
             if (isDone) set.add(day) else set.remove(day)
             p[Keys.DONE_DAYS] = set
@@ -311,14 +321,14 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setRestAndDoneDays(restDays: Set<String>, doneDays: Set<String>) {
-        context.settingsDataStore.edit { p ->
+        editSettings { p ->
             p[Keys.REST_DAYS] = restDays
             p[Keys.DONE_DAYS] = doneDays
         }
     }
 
     suspend fun toggleFollowRace(raceId: String) {
-        context.settingsDataStore.edit { p ->
+        editSettings { p ->
             val set = (p[Keys.FOLLOWED_RACES] ?: emptySet()).toMutableSet()
             if (raceId in set) set.remove(raceId) else set.add(raceId)
             p[Keys.FOLLOWED_RACES] = set
@@ -326,7 +336,7 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setCustomPart(exerciseName: String, part: String) {
-        context.settingsDataStore.edit { p ->
+        editSettings { p ->
             val map = p[Keys.CUSTOM_PART_MAP]?.let {
                 runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull()
             }?.toMutableMap() ?: mutableMapOf()
@@ -338,7 +348,7 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setPlateConfig(exerciseName: String, cfg: PlateCfg?) {
-        context.settingsDataStore.edit { p ->
+        editSettings { p ->
             val map = p[Keys.PLATE_CFG]?.let {
                 runCatching { json.decodeFromString<Map<String, PlateCfg>>(it) }.getOrNull()
             }?.toMutableMap() ?: mutableMapOf()
@@ -348,7 +358,7 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setExerciseTarget(exerciseName: String, targetKg: Double?) {
-        context.settingsDataStore.edit { p ->
+        editSettings { p ->
             val map = p[Keys.TARGETS]?.let {
                 runCatching { json.decodeFromString<Map<String, Double>>(it) }.getOrNull()
             }?.toMutableMap() ?: mutableMapOf()
@@ -358,7 +368,7 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setTimedExercise(exerciseName: String, timed: Boolean) {
-        context.settingsDataStore.edit { p ->
+        editSettings { p ->
             val map = p[Keys.TIMED_MAP]?.let {
                 runCatching { json.decodeFromString<Map<String, Boolean>>(it) }.getOrNull()
             }?.toMutableMap() ?: mutableMapOf()
@@ -372,11 +382,11 @@ class SettingsStore(private val context: Context) {
     suspend fun setTimedMap(map: Map<String, Boolean>) {
         val encoded = json.encodeToString(map)
         serviceMirrorPrefs.edit().putString("timedMap", encoded).apply()
-        context.settingsDataStore.edit { it[Keys.TIMED_MAP] = encoded }
+        editSettings { it[Keys.TIMED_MAP] = encoded }
     }
 
     suspend fun setHomeLayout(orderRaw: String, hiddenRaw: String) {
-        context.settingsDataStore.edit {
+        editSettings {
             it[Keys.HOME_ORDER] = orderRaw
             it[Keys.HOME_HIDDEN] = hiddenRaw
         }
@@ -384,7 +394,7 @@ class SettingsStore(private val context: Context) {
 
     /** 喝水只存本机，不写 Health Connect；按具体 day 加减，跨零点撤销精准扣原来那天 */
     suspend fun addWater(day: String, deltaMl: Int) {
-        context.settingsDataStore.edit { p ->
+        editSettings { p ->
             val map = p[Keys.WATER_BY_DAY]?.let {
                 runCatching { json.decodeFromString<Map<String, Int>>(it) }.getOrNull()
             }?.toMutableMap() ?: mutableMapOf()
@@ -395,12 +405,12 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setWaterByDay(map: Map<String, Int>) {
-        context.settingsDataStore.edit { it[Keys.WATER_BY_DAY] = json.encodeToString(map) }
+        editSettings { it[Keys.WATER_BY_DAY] = json.encodeToString(map) }
     }
 
     /** 今日心情只存本机 */
     suspend fun setMood(entry: MoodEntry) {
-        context.settingsDataStore.edit { p ->
+        editSettings { p ->
             val map = p[Keys.MOOD_BY_DAY]?.let {
                 runCatching { json.decodeFromString<Map<String, MoodEntry>>(it) }.getOrNull()
             }?.toMutableMap() ?: mutableMapOf()
@@ -410,18 +420,18 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setMoodByDay(map: Map<String, MoodEntry>) {
-        context.settingsDataStore.edit { it[Keys.MOOD_BY_DAY] = json.encodeToString(map) }
+        editSettings { it[Keys.MOOD_BY_DAY] = json.encodeToString(map) }
     }
 
     suspend fun setHabitLayout(orderRaw: String, hiddenRaw: String) {
-        context.settingsDataStore.edit {
+        editSettings {
             it[Keys.HABIT_ORDER] = orderRaw
             it[Keys.HABIT_HIDDEN] = hiddenRaw
         }
     }
 
     suspend fun markXiaomiStepTipShown() {
-        context.settingsDataStore.edit { it[Keys.XIAOMI_TIP_SHOWN] = true }
+        editSettings { it[Keys.XIAOMI_TIP_SHOWN] = true }
     }
 
     companion object {

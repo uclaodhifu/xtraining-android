@@ -57,6 +57,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -147,7 +148,8 @@ fun LogWorkoutBottomSheet(
         modifier = Modifier.padding(top = 52.dp)
     ) {
         BackHandler(enabled = blockDismiss) {
-            // 新训练已有动作时禁止直接返回关闭，保持和 iOS interactiveDismissDisabled 一致
+            // 新训练已有动作时禁止下滑误关；返回键等同「收起」，草稿保留
+            onDismiss()
         }
         LogSheetContent(
             state = state,
@@ -415,7 +417,11 @@ fun LogSheetContent(
                                 onClick = { showOverflowMenu = true },
                                 modifier = Modifier.size(48.dp)
                             ) {
-                                Icon(Icons.Rounded.MoreVert, contentDescription = if (isZh) "更多" else "More")
+                                Icon(
+                                    Icons.Rounded.MoreVert,
+                                    contentDescription = if (isZh) "更多" else "More",
+                                    tint = cs.onBackground
+                                )
                             }
                             DropdownMenu(
                                 expanded = showOverflowMenu,
@@ -1206,20 +1212,21 @@ private fun ExerciseLogCard(
         state.previousSets(exercise.name, draftDate, draftId)
     }
     val historySetsAsc = remember(exercise.name, state.workouts, draftDate, draftId) {
-        state.workouts
-            .filter { it.id != draftId && it.date < draftDate }
-            .sortedBy { it.date }
-            .mapNotNull { w -> w.exercises.firstOrNull { it.name == exercise.name && it.sets.isNotEmpty() }?.sets }
+        state.historySetsAsc(exercise.name, draftDate, draftId)
+    }
+    // 和首页、小结同一口径：这次练打过勾就只看打勾的组
+    val doneSets = remember(exercise, state.activeDraft, state.settings.customPartMap) {
+        AutoRest.completedSets(exercise, state.activeDraft?.exercises ?: listOf(exercise), state.settings.customPartMap)
     }
     val historyBests = remember(historySetsAsc) { historySetsAsc.map { ProgressJudge.best(it) } }
     val deloadPlanned = remember(historyBests) { ProgressJudge.deloadDue(historyBests) }
-    val cardVerdict = remember(exercise.sets, prevSets, deloadPlanned, isCardio, isTimed) {
-        if (isCardio || isTimed) ProgressVerdict.NONE else ProgressJudge.verdict(exercise.sets, prevSets, deloadPlanned)
+    val cardVerdict = remember(doneSets, prevSets, deloadPlanned, isCardio, isTimed) {
+        if (isCardio || isTimed) ProgressVerdict.NONE else ProgressJudge.verdict(doneSets, prevSets, deloadPlanned)
     }
-    val timedDeltaBadge = remember(exercise.sets, prevSets, historySetsAsc, isTimed, isZh) {
+    val timedDeltaBadge = remember(doneSets, prevSets, historySetsAsc, isTimed, isZh) {
         if (!isTimed) null else {
             val histBestSec = historySetsAsc.map { TimedExercise.bestSeconds(it) }.filter { it > 0.0 }.maxOrNull()
-            TimedExercise.deltaDisplay(exercise.sets, prevSets, histBestSec, isZh)
+            TimedExercise.deltaDisplay(doneSets, prevSets, histBestSec, isZh)
         }
     }
 
@@ -1318,7 +1325,10 @@ private fun ExerciseLogCard(
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(start = 6.dp)
+            ) {
                 if (timedDeltaBadge != null) {
                     Text(
                         text = timedDeltaBadge.text,
@@ -1502,7 +1512,7 @@ private fun ExerciseLogCard(
                     color = cs.onSurfaceVariant,
                     fontSize = 12.sp,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.width(56.dp)
+                    modifier = Modifier.width(scaledRowDp(56).coerceAtMost(80.dp))
                 )
                 Text(
                     text = if (plateCfg != null) (if (isZh) "挂片" else "Plates") else unitLabel,
@@ -1661,7 +1671,7 @@ private fun ExerciseLogCard(
                                     textAlign = TextAlign.Center,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.width(56.dp),
+                                    modifier = Modifier.width(scaledRowDp(56).coerceAtMost(80.dp)),
                                     style = TextStyle(fontFeatureSettings = "tnum")
                                 )
 
@@ -1882,7 +1892,7 @@ private fun SetValueCell(
     val cs = MaterialTheme.colorScheme
     Column(
         modifier = modifier
-            .height(50.dp)
+            .height(scaledRowDp(50))
             .clip(RoundedCornerShape(10.dp))
             .background(
                 if (isChecked) Color.Transparent
@@ -1928,7 +1938,7 @@ private fun SetValueCell(
         }
         // 固定 16dp 高度给差值行，保证打勾前后行高零抖动
         Box(
-            modifier = Modifier.height(16.dp),
+            modifier = Modifier.height(scaledRowDp(16)),
             contentAlignment = Alignment.Center
         ) {
             if (deltaText.isNotEmpty()) {
@@ -2159,7 +2169,7 @@ private fun TimedSetsSection(
                                     fontWeight = FontWeight.Bold,
                                     style = TextStyle(fontFeatureSettings = "tnum")
                                 )
-                                Box(modifier = Modifier.height(16.dp), contentAlignment = Alignment.Center) {
+                                Box(modifier = Modifier.height(scaledRowDp(16)), contentAlignment = Alignment.Center) {
                                     if (timedDelta != null) {
                                         Text(
                                             text = timedDelta.first,
@@ -2670,7 +2680,10 @@ fun RestTimerBar(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     presets.forEach { sec ->
                         val active = sec == selectedPresetSec
                         val label = when (sec) {
@@ -2685,7 +2698,8 @@ fun RestTimerBar(
                                 .clip(CircleShape)
                                 .background(if (active) cs.primary else fg.copy(alpha = 0.12f))
                                 .clickable { onStart(sec) }
-                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = label,
@@ -2716,3 +2730,7 @@ private fun RestActionPill(label: String, fg: Color, onClick: () -> Unit) {
         Text(label, color = fg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     }
 }
+
+/** 组表行里的固定尺寸跟着系统字号放大，免得大字号时差值被裁掉、「上次」被截断；常规字号不变 */
+@Composable
+private fun scaledRowDp(dp: Int): Dp = dp.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)

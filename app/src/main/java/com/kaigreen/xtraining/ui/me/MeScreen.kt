@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kaigreen.xtraining.data.AutoRest
 import com.kaigreen.xtraining.data.AppSkin
 import com.kaigreen.xtraining.data.AppearanceMode
 import com.kaigreen.xtraining.data.HealthConnectionState
@@ -198,8 +199,8 @@ fun MeScreen(
                         w.exercises.mapNotNull { Parts.of(it.name, state.settings.customPartMap) }.distinct()
                     }.joinToString(" · ") { DataVocab.partLabel(it, isZh) }
                         .ifBlank { if (isZh) "综合训练" else "Workout" }
-                    val setsCount = w.setCount(state.settings.customPartMap)
-                    val volDisp = WU.displayVolume(w.volume, state.settings.globalLb)
+                    val setsCount = AutoRest.doneSetCount(w, state.settings.customPartMap)
+                    val volDisp = WU.displayVolume(AutoRest.doneVolumeKg(w, state.settings.customPartMap, state.settings.timedMap), state.settings.globalLb)
                     val volUnit = if (state.settings.globalLb) "lb" else "kg"
 
                     Row(
@@ -853,7 +854,7 @@ fun MeScreen(
                             w.exercises.mapNotNull { Parts.of(it.name, state.settings.customPartMap) }.distinct()
                         }.joinToString(" · ") { DataVocab.partLabel(it, isZh) }
                             .ifBlank { if (isZh) "综合训练" else "Workout" }
-                        val setsCount = w.setCount(state.settings.customPartMap)
+                        val setsCount = AutoRest.doneSetCount(w, state.settings.customPartMap)
                         GlassCard(
                             cornerRadius = 16.dp,
                             padding = 12.dp,
@@ -1197,7 +1198,7 @@ private fun WorkoutCalendarCard(
     val trainedDays = remember(monthWorkouts) {
         monthWorkouts.mapNotNull { Day.parse(it.date)?.dayOfMonth }.toSet()
     }
-    val totalSets = monthWorkouts.sumOf { it.setCount(customPartMap) }
+    val totalSets = monthWorkouts.sumOf { AutoRest.doneSetCount(it, customPartMap) }
     val todayDate = remember { java.time.LocalDate.now() }
     val canNext = month < YearMonth.now()
 

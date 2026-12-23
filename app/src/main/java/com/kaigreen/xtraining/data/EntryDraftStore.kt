@@ -127,11 +127,12 @@ internal data class DraftWorkoutDto(
  * - 原子写入 filesDir/entryDraft.json（先写 .tmp 再 rename）
  * - 单独保存每组/动作的固定 localId（兼容不含 localId 的旧草稿），绝不写入互导备份 JSON
  * - 同步维护轻量布尔 hasDraft + hasDraftDay，首页只读轻量标志，不解码整份 JSON
- * - 动作和备注均为空时自动删掉草稿；跨天草稿自动清理
+ * - 动作和备注均为空时自动删掉草稿；跨天草稿自动清理，但刚过零点还在练的（昨天的草稿、最后写入不超过 6 小时）继续保留
  */
 class EntryDraftStore(
     private val draftDir: File,
-    private val prefs: PrefsAdapter
+    private val prefs: PrefsAdapter,
+    private val nowMs: () -> Long = System::currentTimeMillis
 ) {
     interface PrefsAdapter {
         fun getBoolean(key: String, def: Boolean): Boolean
@@ -148,11 +149,16 @@ class EntryDraftStore(
     private val draftFile: File get() = File(draftDir, "entryDraft.json")
     private val tempFile: File get() = File(draftDir, "entryDraft.json.tmp")
 
+    /** 今天的草稿，或跨零点仍在进行的昨天的草稿 */
+    private fun isLive(day: String, today: String): Boolean =
+        day == today ||
+            (day == Day.add(today, -1) && nowMs() - draftFile.lastModified() < CROSS_MIDNIGHT_KEEP_MS)
+
     /** 轻量检查今天是否有未保存草稿（不解析 JSON 文件） */
     fun hasDraft(today: String = Day.today): Boolean {
         if (!prefs.getBoolean(KEY_HAS_DRAFT, false)) return false
         val day = prefs.getString(KEY_HAS_DRAFT_DAY, null)
-        if (day != null && day != today) {
+        if (day != null && !isLive(day, today)) {
             clear()
             return false
         }
@@ -165,9 +171,7 @@ class EntryDraftStore(
 
     /** 原子落盘；若动作列表和备注都空则直接清除草稿 */
     fun save(workout: Workout, activeTimedRun: ActiveTimedRun? = null) {
-        val hasExercises = workout.exercises.any { it.name.trim().isNotEmpty() || it.sets.any { s -> s.hasContent } }
-        val hasNote = workout.note.trim().isNotEmpty()
-        if (!hasExercises && !hasNote) {
+        if (!hasContent(workout)) {
             clear()
             return
         }
@@ -192,13 +196,11 @@ class EntryDraftStore(
             json.decodeFromString<DraftWorkoutDto>(draftFile.readText(Charsets.UTF_8))
         }.getOrNull()
         val parsed = dto?.toModel()
-        if (parsed == null || parsed.date != today) {
+        if (parsed == null || !isLive(parsed.date, today)) {
             clear()
             return null
         }
-        val hasExercises = parsed.exercises.any { it.name.trim().isNotEmpty() || it.sets.any { s -> s.hasContent } }
-        val hasNote = parsed.note.trim().isNotEmpty()
-        if (!hasExercises && !hasNote) {
+        if (!hasContent(parsed)) {
             clear()
             return null
         }
@@ -216,6 +218,13 @@ class EntryDraftStore(
     }
 
     companion object {
+        /** 跨零点继续训练时，昨天的草稿从最后一次写入起保留多久 */
+        const val CROSS_MIDNIGHT_KEEP_MS = 6 * 60 * 60 * 1000L
+
+        fun hasContent(w: Workout): Boolean =
+            w.note.trim().isNotEmpty() ||
+                w.exercises.any { it.name.trim().isNotEmpty() || it.sets.any { s -> s.hasContent } }
+
         private const val PREF_NAME = "xt_entry_draft_meta"
         private const val KEY_HAS_DRAFT = "xt.hasDraft"
         private const val KEY_HAS_DRAFT_DAY = "xt.hasDraftDay"

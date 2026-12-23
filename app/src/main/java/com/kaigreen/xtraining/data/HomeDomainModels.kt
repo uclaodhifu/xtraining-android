@@ -85,7 +85,7 @@ object HomeHeroLogic {
             val (done, total) = AutoRest.effectiveProgress(draft.exercises, customPartMap)
             val remaining = max(0, total - done)
             val partStr = draft.parts.filter { it != "有氧" }.takeIf { it.isNotEmpty() }
-                ?.let { DataVocab.partsJoined(it, "、", isChinese) }
+                ?.let { DataVocab.partsJoined(it, if (isChinese) "、" else ", ", isChinese) }
                 ?: if (isChinese) "训练" else "Workout"
             val title = when {
                 total == 0 -> if (isChinese) "正在练$partStr" else partStr
@@ -140,7 +140,7 @@ object HomeHeroLogic {
         val allExs = todays.flatMap { it.exercises }
         val (done, _) = AutoRest.effectiveProgress(allExs, customPartMap)
         val parts = todays.flatMap { it.parts }.filter { it != "有氧" }.distinct()
-        val partStr = if (parts.isNotEmpty()) DataVocab.partsJoined(parts, "、", isChinese)
+        val partStr = if (parts.isNotEmpty()) DataVocab.partsJoined(parts, if (isChinese) "、" else ", ", isChinese)
         else if (isChinese) "力量训练" else "Strength"
         val left = max(0, targetSetsForSaved - done)
         val subtitle = if (done > 0) {
