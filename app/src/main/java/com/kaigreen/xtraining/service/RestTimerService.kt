@@ -10,6 +10,7 @@ import androidx.core.content.ContextCompat
 import com.kaigreen.xtraining.MainActivity
 import com.kaigreen.xtraining.data.ActiveWorkoutRepository
 import com.kaigreen.xtraining.data.AppDatabase
+import com.kaigreen.xtraining.data.AutoRest
 import com.kaigreen.xtraining.data.SettingsStore
 import com.kaigreen.xtraining.data.TimedExercise
 import com.kaigreen.xtraining.data.toModel
@@ -136,11 +137,14 @@ class RestTimerService : Service() {
                         allSetsDone = intent.getBooleanExtra(EXTRA_ALL_DONE, false),
                         pendingUncheckedSetId = intent.getStringExtra(EXTRA_PENDING_SET_ID)
                     )
-                    if (updated != cur) {
-                        _state.value = updated
-                        updateNotification(updated)
-                    }
+                    // updateNext() 已先改过 _state，这里不能拿「有没有变化」判断，否则通知永远停在旧重量
+                    _state.value = updated
+                    updateNotification(updated)
                 }
+            }
+            ACTION_REFRESH -> {
+                val cur = _state.value
+                if (cur.active) updateNotification(cur)
             }
             ACTION_STOP -> {
                 // 手动跳过：不响不震；若来自训练组触发则直接进入「进行中」，手动休息则直接结束
@@ -359,9 +363,7 @@ class RestTimerService : Service() {
                 val exUnits = SettingsStore.readExerciseUnits(applicationContext)
                 val isZh = Locale.getDefault().language.startsWith("zh")
                 val historyLookup: (String) -> List<SetRow>? = { name ->
-                    allWorkouts.firstOrNull { w ->
-                        w.date < today && w.exercises.any { it.name == name && it.sets.isNotEmpty() }
-                    }?.exercises?.firstOrNull { it.name == name && it.sets.isNotEmpty() }?.sets
+                    AutoRest.previousSets(allWorkouts, name, beforeDay = today, customPartMap = customPartMap)
                 }
                 repo.stopTimedRunAndComplete(
                     today = today,
@@ -392,8 +394,7 @@ class RestTimerService : Service() {
         if (!TimedExercise.isTimed(ex.name, timedMap, customPartMap)) {
             null
         } else {
-            val prevSet = com.kaigreen.xtraining.data.ProgressJudge.alignedPrevious(si, ex.sets, historyLookup(ex.name))
-            val sec = TimedExercise.resolvedTargetSeconds(si, ex.sets, prevSet)
+            val sec = EntryFlowLogic.timedTargetSeconds(ex, si, historyLookup(ex.name))
             TimedExercise.restDisplay(sec, resolved.weightDisplay, isZh)
         }
     }
@@ -419,9 +420,7 @@ class RestTimerService : Service() {
                 val exUnits = SettingsStore.readExerciseUnits(applicationContext)
                 val isZh = Locale.getDefault().language.startsWith("zh")
                 val historyLookup: (String) -> List<SetRow>? = { name ->
-                    allWorkouts.firstOrNull { w ->
-                        w.date < today && w.exercises.any { it.name == name && it.sets.isNotEmpty() }
-                    }?.exercises?.firstOrNull { it.name == name && it.sets.isNotEmpty() }?.sets
+                    AutoRest.previousSets(allWorkouts, name, beforeDay = today, customPartMap = customPartMap)
                 }
                 repo.completeSetFromNotification(
                     expectedExerciseId = cur.nextExerciseId,
@@ -589,6 +588,7 @@ class RestTimerService : Service() {
         const val ACTION_START = "com.kaigreen.xtraining.REST_START"
         const val ACTION_ADJUST = "com.kaigreen.xtraining.REST_ADJUST"
         const val ACTION_UPDATE_NEXT = "com.kaigreen.xtraining.REST_UPDATE_NEXT"
+        const val ACTION_REFRESH = "com.kaigreen.xtraining.REST_REFRESH"
         const val ACTION_STOP = "com.kaigreen.xtraining.REST_STOP"
         const val ACTION_COMPLETE_SET = "com.kaigreen.xtraining.REST_COMPLETE_SET"
         const val ACTION_START_TIMED = "com.kaigreen.xtraining.TIMED_START"
@@ -699,6 +699,26 @@ class RestTimerService : Service() {
                 action = ACTION_UPDATE_NEXT
                 putNextExtras(nextInfo, pendingUncheckedSetId)
             }
+            runCatching { context.startService(intent) }
+        }
+
+        /** 关闭正在编辑的旧训练后调用：倒计时继续走完，但不再指向那条训练里的「下一组」 */
+        fun detachFromWorkout(context: Context) {
+            val cur = _state.value
+            if (!cur.active || !cur.fromTrigger) return
+            if (!cur.running) {
+                endWorkoutSession(context)
+                return
+            }
+            _state.value = RestTimerState(
+                running = true,
+                totalSec = cur.totalSec,
+                remainingSec = cur.remainingSec,
+                exerciseName = cur.exerciseName,
+                displayExercise = cur.exerciseName,
+                endAtMs = cur.endAtMs
+            )
+            val intent = Intent(context, RestTimerService::class.java).apply { action = ACTION_REFRESH }
             runCatching { context.startService(intent) }
         }
 

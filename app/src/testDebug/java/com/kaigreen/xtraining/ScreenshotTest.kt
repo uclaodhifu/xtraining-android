@@ -53,7 +53,7 @@ class ScreenshotTest {
     @get:Rule
     val composeRule = createComposeRule()
 
-    private fun demoState(): UiState {
+    internal fun demoState(): UiState {
         val today = Day.today
         val prevDay = Day.add(today, -4)
         val prevDay2 = Day.add(today, -8)

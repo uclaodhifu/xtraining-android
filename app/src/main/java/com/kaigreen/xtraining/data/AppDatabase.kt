@@ -142,6 +142,9 @@ interface XTrainingDao {
     suspend fun deleteMealEntriesForSupplement(day: String, pattern: String)
 
     // Supplements
+    @Query("SELECT * FROM supplements WHERE id = :id LIMIT 1")
+    suspend fun getSupplement(id: String): SupplementEntity?
+
     @Query("SELECT * FROM supplements")
     fun observeSupplements(): Flow<List<SupplementEntity>>
 

@@ -35,6 +35,12 @@ class Pr6IntegrationRobolectricTest {
         }
     }
 
+    /** 数据库和 DataStore 都是异步的：等到界面状态符合为止，最多 10 秒；超时后由紧跟着的断言报错 */
+    private fun awaitUi(vm: XTrainingViewModel, cond: com.kaigreen.xtraining.ui.UiState.() -> Boolean) {
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (!vm.uiState.value.cond() && System.nanoTime() < deadline) drainMainLooper(1)
+    }
+
     @OptIn(DelicateCoroutinesApi::class)
     @Test
     fun startFromPlan_whenDraftExists_doesNotOverwriteExistingDraft() {
@@ -131,51 +137,64 @@ class Pr6IntegrationRobolectricTest {
             // A. 饮食记录删除再撤销
             vm.addMealEntry("烤红薯", Nutrition(90.0, 2.0, 0.2, 20.0), 150.0, DietMeal.lunch, day = today)
             drainMainLooper()
+            awaitUi(vm) { mealEntries.any { it.name == "烤红薯" } }
             val meal = vm.uiState.value.mealEntries.first { it.name == "烤红薯" }
             vm.deleteMealEntry(meal.id)
             drainMainLooper()
+            awaitUi(vm) { mealEntries.none { it.id == meal.id } }
             assertTrue(vm.uiState.value.mealEntries.none { it.id == meal.id })
             vm.uiState.value.dietUndoItem!!.restore()
             drainMainLooper()
+            awaitUi(vm) { mealEntries.any { it.id == meal.id } }
             assertEquals(meal, vm.uiState.value.mealEntries.firstOrNull { it.id == meal.id })
 
             // B. 自定义食物删除再撤销
             val customFood = FoodItem(id = "food-u1", name = "自制鸡肉卷", per = Nutrition(180.0, 22.0, 5.0, 12.0))
             vm.saveFoodItem(customFood)
             drainMainLooper()
+            awaitUi(vm) { foods.any { it.id == customFood.id } }
             vm.deleteFoodItem(customFood.id)
             drainMainLooper()
+            awaitUi(vm) { foods.none { it.id == customFood.id } }
             assertTrue(vm.uiState.value.foods.none { it.id == customFood.id })
             vm.uiState.value.dietUndoItem!!.restore()
             drainMainLooper()
+            awaitUi(vm) { foods.any { it.id == customFood.id } }
             assertEquals(customFood, vm.uiState.value.foods.firstOrNull { it.id == customFood.id })
 
             // C. 补剂删除（同事务删除打卡记录）再撤销（同事务还原补剂 + 全部打卡记录）
             val supp = Supplement(id = "supp-tx-1", name = "甘氨酸镁", dose = 200.0, perServing = "mg", slot = SupplementSlot.bedtime)
             vm.saveSupplement(supp)
             drainMainLooper()
+            awaitUi(vm) { supplements.any { it.id == supp.id } }
             vm.toggleSupplementTaken(supp, day = today)
             drainMainLooper()
+            awaitUi(vm) { intakeLogs.any { it.supplementId == supp.id } }
             assertTrue(vm.uiState.value.intakeLogs.any { it.supplementId == supp.id && it.date == today })
 
             vm.deleteSupplement(supp.id)
             drainMainLooper()
+            awaitUi(vm) { supplements.none { it.id == supp.id } && intakeLogs.none { it.supplementId == supp.id } }
             assertTrue(vm.uiState.value.supplements.none { it.id == supp.id })
             assertTrue(vm.uiState.value.intakeLogs.none { it.supplementId == supp.id })
 
             vm.uiState.value.dietUndoItem!!.restore()
             drainMainLooper()
+            awaitUi(vm) { supplements.any { it.id == supp.id } && intakeLogs.any { it.supplementId == supp.id } }
             assertTrue(vm.uiState.value.supplements.any { it.id == supp.id })
             assertTrue(vm.uiState.value.intakeLogs.any { it.supplementId == supp.id && it.date == today })
 
             // D. 体重记录删除再撤销
             vm.logWeightKg(76.4, date = "2026-12-18")
             drainMainLooper()
+            awaitUi(vm) { weights.any { it.date == "2026-12-18" } }
             vm.deleteWeight("2026-12-18")
             drainMainLooper()
+            awaitUi(vm) { weights.none { it.date == "2026-12-18" } }
             assertTrue(vm.uiState.value.weights.none { it.date == "2026-12-18" })
             vm.uiState.value.progressUndoItem!!.restore()
             drainMainLooper()
+            awaitUi(vm) { weights.any { it.date == "2026-12-18" } }
             assertEquals(76.4, vm.uiState.value.weights.first { it.date == "2026-12-18" }.kg, 0.001)
 
             // E. 清空数据包含喝水、心情、timedMap、首页布局，并可一键撤销还原
@@ -184,10 +203,12 @@ class Pr6IntegrationRobolectricTest {
             vm.setTimedExercise("自定义静力", true)
             vm.setHomeLayout("body,week", "log")
             drainMainLooper()
+            awaitUi(vm) { settings.homeOrderRaw == "body,week" && settings.timedMap.isNotEmpty() && settings.moodByDay.isNotEmpty() && settings.waterByDay.isNotEmpty() }
 
             var snap: com.kaigreen.xtraining.ui.ClearDataUndoSnapshot? = null
             vm.clearSelectedData(clearWorkouts = true, clearWeights = true, clearDays = true) { snap = it }
             drainMainLooper()
+            awaitUi(vm) { snap != null && settings.homeOrderRaw.isEmpty() }
             assertNotNull(snap)
             assertTrue(vm.uiState.value.settings.waterByDay.isEmpty())
             assertTrue(vm.uiState.value.settings.moodByDay.isEmpty())
@@ -196,6 +217,7 @@ class Pr6IntegrationRobolectricTest {
 
             vm.restoreClearedData(snap!!)
             drainMainLooper()
+            awaitUi(vm) { settings.homeOrderRaw == "body,week" }
             assertEquals(500, vm.uiState.value.settings.waterByDay[today])
             assertEquals(MoodLevel.GREAT, vm.uiState.value.settings.moodByDay[today]?.level)
             assertEquals(true, vm.uiState.value.settings.timedMap["自定义静力"])

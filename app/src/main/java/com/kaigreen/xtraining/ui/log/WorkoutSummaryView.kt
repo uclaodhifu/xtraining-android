@@ -267,7 +267,14 @@ data class WorkoutSummary(
                             previous = prevExSets,
                             allTimeBestBeforeToday = histBestKg,
                             inLb = exLb,
-                            isChinese = isChinese
+                            isChinese = isChinese,
+                            deloadPlanned = ProgressJudge.deloadDue(
+                                olderSorted.asReversed().mapNotNull { oldW ->
+                                    oldW.exercises.firstOrNull { it.name == ex.name }
+                                        ?.let { AutoRest.completedSets(it, oldW.exercises, customPartMap) }
+                                        ?.takeIf { it.isNotEmpty() }
+                                }.map { ProgressJudge.best(it) }
+                            )
                         )
                         if (d != null) {
                             val isPR = d.first == "PR"
@@ -459,17 +466,20 @@ fun WorkoutSummaryOverlay(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
                                 SummaryStatItem(
+                                    modifier = Modifier.alignByBaseline(),
                                     label = if (isZh) "组数" else "Sets",
                                     value = setsText
                                 )
                                 if (summary.volumeKg > 0.0) {
                                     SummaryStatItem(
+                                    modifier = Modifier.alignByBaseline(),
                                         label = if (isZh) "总重量" else "Volume",
                                         value = volText
                                     )
                                 }
                                 summary.minutes?.let { mins ->
                                     SummaryStatItem(
+                                    modifier = Modifier.alignByBaseline(),
                                         label = if (isZh) "时长" else "Duration",
                                         value = if (isZh) "$mins 分钟" else "$mins min"
                                     )
@@ -705,9 +715,9 @@ fun WorkoutSummaryOverlay(
 }
 
 @Composable
-private fun SummaryStatItem(label: String, value: String) {
+private fun SummaryStatItem(label: String, value: String, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
             text = value,
             color = cs.onSurface,

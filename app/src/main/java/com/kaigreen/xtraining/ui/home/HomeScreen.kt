@@ -20,6 +20,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -27,6 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.testTag
+import com.kaigreen.xtraining.data.AutoRest
 import com.kaigreen.xtraining.data.HabitKind
 import com.kaigreen.xtraining.data.HabitLayout
 import com.kaigreen.xtraining.data.HealthConnectionState
@@ -530,11 +532,13 @@ private fun HeroPlanCard(
     val heroProgress = if (phase == HomePhase.DURING) duringContent?.progress else null
 
     val cardShape = RoundedCornerShape(28.dp)
+    // 系统字号特别大（1.3 倍以上）时按比例加高，否则进度条会贴到按钮上；常规字号仍是 256dp
+    val heroHeight = HomeHeroLogic.HERO_HEIGHT_DP.dp + 100.dp * (LocalDensity.current.fontScale - 1.3f).coerceAtLeast(0f)
     // 渐变大 X 卡：高度严格 256dp、X 图形、按钮大小、标题字号一个像素不变（部位与周期选择已在 PR 6 移至第二页）
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(HomeHeroLogic.HERO_HEIGHT_DP.dp)
+            .height(heroHeight)
             .testTag("hero_x_card")
             .clip(cardShape)
             .background(XtColors.HeroCardBg)
@@ -673,7 +677,8 @@ private fun TodayTrainingSection(
     val cs = MaterialTheme.colorScheme
     val isZh = LocalIsChinese.current
     val todays = state.todaysWorkouts.sortedBy { it.createdAt }
-    val allEx = todays.flatMap { it.exercises }.filter { !(it.name.isBlank() && it.sets.isEmpty()) }
+    val allEx = todays.flatMap { w -> w.exercises.map { w to it } }
+        .filter { (_, ex) -> !(ex.name.isBlank() && ex.sets.isEmpty()) }
     val shown = if (expanded) allEx else allEx.take(3)
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -702,8 +707,9 @@ private fun TodayTrainingSection(
         }
 
         GlassCard(onClick = onOpenLatest) {
-            shown.forEachIndexed { idx, ex ->
+            shown.forEachIndexed { idx, (workout, ex) ->
                 if (idx > 0) GlassDivider(modifier = Modifier.padding(vertical = 12.dp))
+                val doneSets = AutoRest.performedSets(ex, workout, state.settings.customPartMap)
                 val isCardio = ex.isCardio(state.settings.customPartMap)
                 val isTimed = TimedExercise.isTimed(ex.name, state.settings.timedMap, state.settings.customPartMap)
                 val inLb = state.isLbFor(ex.name)
@@ -711,14 +717,11 @@ private fun TodayTrainingSection(
                     isCardio -> null
                     isTimed -> {
                         val prevSets = state.previousSets(ex.name, state.today)
-                        val histBestSec = state.workouts
-                            .filter { it.date < state.today }
-                            .flatMap { it.exercises }
-                            .filter { it.name == ex.name }
-                            .map { TimedExercise.bestSeconds(it.sets) }
+                        val histBestSec = state.historySetsAsc(ex.name)
+                            .map { TimedExercise.bestSeconds(it) }
                             .filter { it > 0.0 }
                             .maxOrNull()
-                        TimedExercise.deltaDisplay(ex.sets, prevSets, histBestSec, isZh)?.let { d ->
+                        TimedExercise.deltaDisplay(doneSets, prevSets, histBestSec, isZh)?.let { d ->
                             val v = when (d.trend) {
                                 Trend.UP -> ProgressVerdict.UP
                                 Trend.DOWN -> ProgressVerdict.DOWN
@@ -729,11 +732,12 @@ private fun TodayTrainingSection(
                         }
                     }
                     else -> ProgressJudge.deltaDisplay(
-                        today = ex.sets,
+                        today = doneSets,
                         previous = state.previousSets(ex.name, state.today),
                         allTimeBestBeforeToday = state.allTimeBestBefore(ex.name, state.today),
                         inLb = inLb,
-                        isChinese = isZh
+                        isChinese = isZh,
+                        deloadPlanned = state.deloadPlanned(ex.name)
                     )
                 }
                 Row(
@@ -774,7 +778,7 @@ private fun TodayTrainingSection(
             }
 
             val latestW = todays.lastOrNull()
-            if (latestW != null && latestW.setCount(state.settings.customPartMap) > 0) {
+            if (latestW != null && AutoRest.doneSetCount(latestW, state.settings.customPartMap) > 0) {
                 GlassDivider(modifier = Modifier.padding(vertical = 12.dp))
                 WorkoutIntensityBar(
                     score = OverloadEngine.intensityScore(latestW, state.workouts, state.settings.customPartMap)
@@ -903,7 +907,7 @@ private fun Sets7DataTile(state: UiState, modifier: Modifier, onClick: () -> Uni
     val fg = HomeChipColor.accentForKind("volume", p.isDark)
     val bars = (6 downTo 0).map { offset ->
         val d = Day.add(state.today, -offset)
-        state.workouts.filter { it.date == d }.sumOf { it.setCount(state.settings.customPartMap) }.toDouble()
+        state.workouts.filter { it.date == d }.sumOf { AutoRest.doneSetCount(it, state.settings.customPartMap) }.toDouble()
     }
     DataTileShell(
         kind = "volume",

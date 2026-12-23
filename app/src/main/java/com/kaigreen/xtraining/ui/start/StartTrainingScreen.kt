@@ -13,6 +13,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -228,6 +230,8 @@ object StartTrainingLogic {
     }
 }
 
+private val partsSaver = listSaver<List<String>, String>(save = { it }, restore = { it })
+
 /**
  * 开始训练第二页（PR 6.1，1:1 对照 iOS StartTrainingView.swift 与 2-start.jpg）：
  * - 顶部横向可滑训练日小格（今天排第一，点了只是选中，提示「选一天，再点下面的开始」）
@@ -261,10 +265,11 @@ fun StartTrainingScreen(
         } else emptyList()
     }
 
-    var selectedDayIndex by remember(cycle, state.today) {
+    // 看完动作详情回来还停在刚才选的那天 / 部位
+    var selectedDayIndex by rememberSaveable(cycle, state.today) {
         mutableStateOf(orderedDays.firstOrNull())
     }
-    var manualParts by remember(initialParts, cycle) {
+    var manualParts by rememberSaveable(initialParts, cycle, stateSaver = partsSaver) {
         mutableStateOf(
             if (cycle.on && orderedDays.isNotEmpty()) {
                 cycle.effectiveParts(orderedDays.first(), customPartMap)

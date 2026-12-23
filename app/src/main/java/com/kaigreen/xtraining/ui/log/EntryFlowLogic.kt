@@ -2,6 +2,7 @@ package com.kaigreen.xtraining.ui.log
 
 import com.kaigreen.xtraining.data.AutoRest
 import com.kaigreen.xtraining.data.ProgressJudge
+import com.kaigreen.xtraining.data.TimedExercise
 import com.kaigreen.xtraining.model.DataVocab
 import com.kaigreen.xtraining.model.Exercise
 import com.kaigreen.xtraining.model.SetRow
@@ -356,8 +357,12 @@ object EntryFlowLogic {
         )
 
         val updatedSet = targetSet.copy(
-            w = if (targetSet.w.trim().isNotEmpty()) targetSet.w else if (timed) targetSet.w else resolved.weightKg,
-            r = if (targetSet.r.trim().isNotEmpty()) targetSet.r else resolved.repsString,
+            w = if (targetSet.w.trim().isNotEmpty()) targetSet.w else resolved.weightKg,
+            r = when {
+                targetSet.r.trim().isNotEmpty() -> targetSet.r
+                timed -> timedTargetSeconds(targetEx, si, prevSets).toString()
+                else -> resolved.repsString
+            },
             done = true
         )
         val updatedSets = targetEx.sets.toMutableList().also { it[si] = updatedSet }
@@ -381,6 +386,14 @@ object EntryFlowLogic {
             nextInfo = nextInfo
         )
     }
+
+    /** 计时动作这组的目标秒数：通知、休息条显示的和打勾存进去的共用这一个数 */
+    fun timedTargetSeconds(exercise: Exercise, setIndex: Int, historyPrevSets: List<SetRow>?): Int =
+        TimedExercise.resolvedTargetSeconds(
+            setIndex,
+            exercise.sets,
+            ProgressJudge.alignedPrevious(setIndex, exercise.sets, historyPrevSets)
+        )
 
     fun deleteSetMessage(label: String, isChinese: Boolean): String = when (label) {
         "W" -> if (isChinese) "已删除热身组" else "Warm-up set deleted"

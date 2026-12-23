@@ -23,6 +23,7 @@ data class CheckupItem(
     val titleZh: String,
     val titleEn: String,
     val valueText: String,
+    val valueTextEn: String,
     val ok: Boolean,
     val tipZh: String,
     val tipEn: String
@@ -61,20 +62,22 @@ object OverloadEngine {
     /** 抽取某个动作按日聚合的历史最佳点（每日取正式组中 ProgressJudge.best 最高一组，自动跳过热身/递减组） */
     fun pointsForExercise(
         workouts: List<Workout>,
-        exerciseName: String
+        exerciseName: String,
+        customPartMap: Map<String, String> = emptyMap()
     ): List<OverloadPoint> {
         val byDate = linkedMapOf<String, OverloadPoint>()
         val asc = workouts.sortedWith(compareBy<Workout> { it.date }.thenBy { it.createdAt })
         for (w in asc) {
             for (ex in w.exercises) {
                 if (ex.name != exerciseName) continue
-                val best = ProgressJudge.best(ex.sets) ?: continue
+                val sets = AutoRest.performedSets(ex, w, customPartMap)
+                val best = ProgressJudge.best(sets) ?: continue
                 val pt = OverloadPoint(
                     date = w.date,
                     weightKg = best.weight,
                     reps = best.reps,
                     e1 = best.score,
-                    volume = ex.volume
+                    volume = sets.sumOf { it.weight * it.reps }
                 )
                 val existing = byDate[w.date]
                 if (existing == null || pt.e1 > existing.e1 || (pt.e1 == existing.e1 && pt.weightKg > existing.weightKg)) {
@@ -90,7 +93,8 @@ object OverloadEngine {
         workouts: List<Workout>,
         exerciseName: String,
         beforeDate: String? = null,
-        skipWorkoutId: String? = null
+        skipWorkoutId: String? = null,
+        customPartMap: Map<String, String> = emptyMap()
     ): List<List<SetRow>> {
         val byDate = linkedMapOf<String, List<SetRow>>()
         val asc = workouts
@@ -101,12 +105,13 @@ object OverloadEngine {
         for (w in asc) {
             for (ex in w.exercises) {
                 if (ex.name != exerciseName) continue
-                if (ProgressJudge.scoredSets(ex.sets).isEmpty()) continue
+                val sets = AutoRest.performedSets(ex, w, customPartMap)
+                if (ProgressJudge.scoredSets(sets).isEmpty()) continue
                 val existing = byDate[w.date]
-                val curBest = ProgressJudge.best(ex.sets)
+                val curBest = ProgressJudge.best(sets)
                 val oldBest = existing?.let { ProgressJudge.best(it) }
                 if (existing == null || (curBest != null && (oldBest == null || curBest.score > oldBest.score))) {
-                    byDate[w.date] = ex.sets
+                    byDate[w.date] = sets
                 }
             }
         }
@@ -137,14 +142,14 @@ object OverloadEngine {
             .distinct()
 
         return names.mapNotNull { name ->
-            val pts = pointsForExercise(workouts, name)
+            val pts = pointsForExercise(workouts, name, customPartMap)
             if (pts.isEmpty()) return@mapNotNull null
             val allStates = states(pts)
             val st = allStates.lastOrNull() ?: OverloadState.NONE
             val bests = pts.map { ProgressJudge.Best(it.weightKg, it.reps) }
             val misses = ProgressJudge.downStreak(bests)
             val inLb = WU.isLbForExercise(name, globalLb, perExerciseUnit, exerciseUnits)
-            val historySets = historySetsForExercise(workouts, name)
+            val historySets = historySetsForExercise(workouts, name, customPartMap = customPartMap)
             val range = ProgressJudge.repRange(name, ProgressJudge.templateReps(name, cycle))
             val computedTarget = ProgressJudge.nextTarget(historySets, range, name, inLb)
 
@@ -200,7 +205,7 @@ object OverloadEngine {
                 val inMonth = w.date.startsWith(monthPrefix)
                 if (inMonth) trained = true
                 for (ex in exs) {
-                    val cur = ProgressJudge.best(ex.sets) ?: continue
+                    val cur = ProgressJudge.best(AutoRest.performedSets(ex, w, customPartMap)) ?: continue
                     val prev = prevMap[ex.name]
                     val oldBest = allTimeBest[ex.name]
                     if (inMonth && prev != null) {
@@ -208,12 +213,12 @@ object OverloadEngine {
                         if (ProgressJudge.verdict(cur, prev) == ProgressVerdict.UP) {
                             improved++
                         }
-                        if (oldBest != null && cur.score > oldBest * (1.0 + ProgressJudge.TOLERANCE)) {
+                        if (ProgressJudge.isNewRecord(cur, prev, oldBest)) {
                             hasPR = true
                         }
                     }
                     prevMap[ex.name] = cur
-                    if (oldBest == null || cur.score > oldBest) allTimeBest[ex.name] = cur.score
+                    if (oldBest == null || cur.weight > oldBest) allTimeBest[ex.name] = cur.weight
                 }
             }
             PetalSlice(part, improved, total, hasPR, trained)
@@ -222,16 +227,18 @@ object OverloadEngine {
 
     /** 训练强度条评分（0.08..0.96） */
     fun intensityScore(workout: Workout, allWorkouts: List<Workout>, customPartMap: Map<String, String> = emptyMap()): Float {
-        val sets = workout.setCount(customPartMap)
+        val sets = AutoRest.doneSetCount(workout, customPartMap)
         if (sets <= 0) {
             val mins = workout.cardioMin(customPartMap)
             return (mins / 50.0).coerceIn(0.20, 0.95).toFloat()
         }
-        val strengthHist = allWorkouts.filter { it.setCount(customPartMap) > 0 }
-        val avgSets = strengthHist.takeIf { it.isNotEmpty() }?.map { it.setCount(customPartMap).toDouble() }?.average() ?: 12.0
-        val avgVol = strengthHist.filter { it.volume > 0 }.takeIf { it.isNotEmpty() }?.map { it.volume }?.average() ?: 3000.0
+        val strengthHist = allWorkouts.filter { AutoRest.doneSetCount(it, customPartMap) > 0 }
+        val avgSets = strengthHist.takeIf { it.isNotEmpty() }?.map { AutoRest.doneSetCount(it, customPartMap).toDouble() }?.average() ?: 12.0
+        val avgVol = strengthHist.map { AutoRest.doneVolumeKg(it, customPartMap) }.filter { it > 0 }
+            .takeIf { it.isNotEmpty() }?.average() ?: 3000.0
+        val volume = AutoRest.doneVolumeKg(workout, customPartMap)
         val setRatio = sets / max(1.0, avgSets)
-        val volRatio = if (workout.volume > 0) workout.volume / max(1.0, avgVol) else setRatio
+        val volRatio = if (volume > 0) volume / max(1.0, avgVol) else setRatio
         val blended = setRatio * 0.45 + volRatio * 0.55
         val mapped = 0.06 + blended.coerceIn(0.2, 1.85) * 0.48
         return mapped.coerceIn(0.08, 0.96).toFloat()
@@ -249,13 +256,14 @@ object OverloadEngine {
         val window = workouts.filter { it.date in startDay..today }
             .mapNotNull { w ->
                 val exs = w.exercisesOf(part, customPartMap).filter { !it.isCardio(customPartMap) }
-                if (exs.isEmpty()) null else w.date to exs
+                val sets = exs.flatMap { AutoRest.performedSets(it, w, customPartMap) }
+                if (sets.isEmpty()) null else w.date to sets
             }
         val uniqueDays = window.map { it.first }.distinct().sorted()
         if (uniqueDays.size < 3) {
             return ProgramCheckup(100, sufficientData = false, items = emptyList())
         }
-        val allSets = window.flatMap { it.second }.flatMap { ProgressJudge.workingSets(it.sets) }
+        val allSets = window.flatMap { ProgressJudge.workingSets(it.second) }
         val weeklySets = allSets.size / 4.0
         val freq = uniqueDays.size / 4.0
         val sortedReps = allSets.map { it.reps }.filter { it > 0.0 }.sorted()
@@ -269,6 +277,7 @@ object OverloadEngine {
             CheckupItem(
                 "周均组数", "Weekly Sets",
                 "${WU.fmtNum(WU.round1HalfUp(weeklySets))} 组/周",
+                "${WU.fmtNum(WU.round1HalfUp(weeklySets))} sets/wk",
                 weeklySets in rules.setsMin..rules.setsMax,
                 "建议每周 ${rules.setsMin.toInt()}–${rules.setsMax.toInt()} 组",
                 "Target ${rules.setsMin.toInt()}–${rules.setsMax.toInt()} sets/week"
@@ -276,6 +285,7 @@ object OverloadEngine {
             CheckupItem(
                 "周均频率", "Frequency",
                 "${WU.fmtNum(WU.round1HalfUp(freq))} 次/周",
+                "${WU.fmtNum(WU.round1HalfUp(freq))}×/wk",
                 freq >= rules.freqMin,
                 "建议每周至少 ${WU.fmtNum(rules.freqMin)} 次",
                 "Target >= ${WU.fmtNum(rules.freqMin)}x/week"
@@ -283,6 +293,7 @@ object OverloadEngine {
             CheckupItem(
                 "典型次数", "Median Reps",
                 "${WU.fmtNum(midReps)} 次",
+                "${WU.fmtNum(midReps)} reps",
                 midReps in rules.repsMin..rules.repsMax,
                 "增肌高效区间 ${rules.repsMin.toInt()}–${rules.repsMax.toInt()} 次",
                 "Hypertrophy range ${rules.repsMin.toInt()}–${rules.repsMax.toInt()} reps"
@@ -290,6 +301,7 @@ object OverloadEngine {
             CheckupItem(
                 "最大间隔", "Max Gap",
                 "$maxGap 天",
+                "$maxGap days",
                 maxGap <= rules.gapMax,
                 "同一部位间隔尽量 <= ${rules.gapMax} 天",
                 "Keep gap <= ${rules.gapMax} days"

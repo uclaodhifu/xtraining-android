@@ -35,23 +35,72 @@ class ActiveWorkoutRepository(
 
     private val completedFromNotifKeys = LinkedHashSet<String>()
 
+    /** 内存里有还没落盘的草稿改动（界面 600ms 防抖期间） */
+    private var dirty = false
+
+    private fun saveDraftLocked(workout: Workout, run: ActiveTimedRun?) {
+        draftStore.save(workout, run)
+        dirty = false
+        _hasDraft.value = draftStore.hasDraft(workout.date)
+    }
+
+    /**
+     * 与磁盘草稿同步：
+     * - 先把防抖中未落盘的改动写下去，绝不用旧文件覆盖内存里的新内容
+     * - 刚新建、还没有任何内容的训练不会落盘，磁盘为空时保留内存里的这一份
+     */
     fun refreshFromDisk(today: String = Day.today): Workout? = synchronized(lock) {
+        val editing = _isEditingExisting.value
+        val cur = _activeDraft.value
+        if (dirty && !editing && cur != null) saveDraftLocked(cur, _activeTimedRun.value)
         val loaded = draftStore.loadWithTimedRun(today)
-        if (!_isEditingExisting.value) {
-            _activeDraft.value = loaded?.first
+        if (!editing) {
+            val emptyNew = cur?.takeIf { loaded == null && !EntryDraftStore.hasContent(it) }
+            _activeDraft.value = loaded?.first ?: emptyNew?.copy(date = today)
             _activeTimedRun.value = loaded?.second
         }
         _hasDraft.value = draftStore.hasDraft(today)
         loaded?.first
     }
 
+    /**
+     * 保存 / 关闭 / 删除一条训练后收尾：若当前内存里仍是这条，就换回磁盘上的今日草稿（没有则为空）。
+     * 期间用户已打开别的训练时不动它。
+     */
+    fun releaseActiveWorkout(workoutId: String, today: String = Day.today) = synchronized(lock) {
+        val cur = _activeDraft.value
+        if (cur != null && cur.id != workoutId) return@synchronized
+        _isEditingExisting.value = false
+        dirty = false
+        val loaded = draftStore.loadWithTimedRun(today)
+        _activeDraft.value = loaded?.first
+        _activeTimedRun.value = loaded?.second
+        _hasDraft.value = draftStore.hasDraft(today)
+    }
+
+    /** 只改今天的新训练草稿（正在编辑旧训练时也不碰它）；没有草稿返回 null */
+    fun updateTodayDraft(today: String = Day.today, transform: (Workout) -> Workout): Workout? = synchronized(lock) {
+        val loaded = refreshFromDisk(today) ?: return null
+        val next = transform(loaded)
+        val run = if (_isEditingExisting.value) draftStore.loadWithTimedRun(today)?.second else _activeTimedRun.value
+        if (!_isEditingExisting.value) _activeDraft.value = next
+        saveDraftLocked(next, run)
+        next
+    }
+
+    /** 把一份草稿放回磁盘；正在编辑旧训练时不打断它 */
+    fun restoreDraft(draft: Workout, today: String = Day.today) = synchronized(lock) {
+        saveDraftLocked(draft, null)
+        if (!_isEditingExisting.value) _activeDraft.value = draftStore.load(today)
+    }
+
     fun setActiveWorkout(workout: Workout?, editingExisting: Boolean, persistDraftNow: Boolean = false) = synchronized(lock) {
         _isEditingExisting.value = editingExisting
         _activeDraft.value = workout
         if (workout == null) _activeTimedRun.value = null
+        dirty = false
         if (!editingExisting && persistDraftNow && workout != null) {
-            draftStore.save(workout, _activeTimedRun.value)
-            _hasDraft.value = draftStore.hasDraft(workout.date)
+            saveDraftLocked(workout, _activeTimedRun.value)
         }
     }
 
@@ -59,8 +108,7 @@ class ActiveWorkoutRepository(
         _activeTimedRun.value = run
         val cur = _activeDraft.value
         if (cur != null && !_isEditingExisting.value && persistDraftNow) {
-            draftStore.save(cur, run)
-            _hasDraft.value = draftStore.hasDraft(cur.date)
+            saveDraftLocked(cur, run)
         }
     }
 
@@ -79,9 +127,8 @@ class ActiveWorkoutRepository(
             }
             if (!stillExists) _activeTimedRun.value = null
         }
-        if (!_isEditingExisting.value && persistDraftNow) {
-            draftStore.save(next, _activeTimedRun.value)
-            _hasDraft.value = draftStore.hasDraft(next.date)
+        if (!_isEditingExisting.value) {
+            if (persistDraftNow) saveDraftLocked(next, _activeTimedRun.value) else dirty = true
         }
         next
     }
@@ -89,13 +136,13 @@ class ActiveWorkoutRepository(
     fun persistCurrentDraftNow() = synchronized(lock) {
         val cur = _activeDraft.value ?: return
         if (!_isEditingExisting.value) {
-            draftStore.save(cur, _activeTimedRun.value)
-            _hasDraft.value = draftStore.hasDraft(cur.date)
+            saveDraftLocked(cur, _activeTimedRun.value)
         }
     }
 
     fun clearDraft() = synchronized(lock) {
         draftStore.clear()
+        dirty = false
         completedFromNotifKeys.clear()
         _activeTimedRun.value = null
         _hasDraft.value = false
@@ -145,8 +192,7 @@ class ActiveWorkoutRepository(
         _activeTimedRun.value = null
         _activeDraft.value = updatedWorkout
         if (!_isEditingExisting.value) {
-            draftStore.save(updatedWorkout, null)
-            _hasDraft.value = draftStore.hasDraft(updatedWorkout.date)
+            saveDraftLocked(updatedWorkout, null)
         }
 
         val nextInfo = EntryFlowLogic.nextRestInfo(
@@ -185,7 +231,13 @@ class ActiveWorkoutRepository(
         isTimedExercise: (String) -> Boolean = { false },
         timedFormatter: ((Exercise, Int, EntryFlowLogic.ResolvedSetTarget) -> String?)? = null
     ): EntryFlowLogic.NotificationCompletionResult? = synchronized(lock) {
-        val workout = _activeDraft.value ?: draftStore.load(today) ?: return null
+        // 正在编辑旧训练时，通知里的「下一组」若不属于它，就只改磁盘上的今日草稿，绝不碰旧训练
+        val editing = _isEditingExisting.value
+        val current = _activeDraft.value
+        val ownedByCurrent = current != null && (!editing || current.exercises.any { ex ->
+            ex.localId == expectedExerciseId || ex.sets.any { it.localId == expectedSetId }
+        })
+        val workout = (if (ownedByCurrent) current else null) ?: draftStore.load(today) ?: return null
         if (!expectedSetId.isNullOrBlank()) {
             val dedupKey = "${workout.id}:$expectedSetId"
             if (dedupKey in completedFromNotifKeys) return null
@@ -212,11 +264,8 @@ class ActiveWorkoutRepository(
         }
 
         val updatedWorkout = workout.copy(exercises = res.updatedExercises)
-        _activeDraft.value = updatedWorkout
-        if (!_isEditingExisting.value) {
-            draftStore.save(updatedWorkout, _activeTimedRun.value)
-            _hasDraft.value = draftStore.hasDraft(updatedWorkout.date)
-        }
+        if (ownedByCurrent || !editing) _activeDraft.value = updatedWorkout
+        if (!editing || !ownedByCurrent) saveDraftLocked(updatedWorkout, _activeTimedRun.value.takeIf { !editing })
         res
     }
 

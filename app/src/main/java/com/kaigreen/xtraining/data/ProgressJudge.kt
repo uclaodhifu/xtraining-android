@@ -334,9 +334,14 @@ object ProgressJudge {
         return Target(kind = TargetKind.ADD_REPS, weight = top, range = range)
     }
 
+    /** 全 App 唯一的新纪录口径：最好一组的重量超过历史最好，并且结论是进步 */
+    fun isNewRecord(cur: Best?, prev: Best?, allTimeBestWeight: Double?): Boolean =
+        cur != null && allTimeBestWeight != null && cur.weight > allTimeBestWeight + 0.001 &&
+            verdict(cur, prev) == ProgressVerdict.UP
+
     /**
      * 首页今日训练 / 练完小结右侧的涨跌文案（1:1 对齐 iOS TodayTraining.deltaDisplay）：
-     * - 破历史最好重量 → "PR" (UP)
+     * - 破历史最好重量，且力量分也判为进步 → "PR" (UP)；重量更大但次数掉太多仍按结论写，绝不和记录页的「退步」打架
      * - 减重但多做很多次仍算进步 → "↑ 进步"（不误写 "−5 kg"）
      * - 正常加减重量或加减次数 → "+2.5 kg" / "+2 次"
      */
@@ -345,15 +350,16 @@ object ProgressJudge {
         previous: List<SetRow>?,
         allTimeBestBeforeToday: Double?,
         inLb: Boolean,
-        isChinese: Boolean
+        isChinese: Boolean,
+        deloadPlanned: Boolean = false
     ): Pair<String, ProgressVerdict>? {
         if (previous.isNullOrEmpty()) return null
         val cur = best(today)
         val prev = best(previous)
-        if (cur != null && allTimeBestBeforeToday != null && cur.weight > allTimeBestBeforeToday + 0.001) {
+        if (isNewRecord(cur, prev, allTimeBestBeforeToday)) {
             return "PR" to ProgressVerdict.UP
         }
-        val v = verdict(cur, prev)
+        val v = verdict(cur, prev, deloadPlanned)
         if (v == ProgressVerdict.NONE || cur == null || prev == null) return null
         val prefix = when (v) {
             ProgressVerdict.UP -> "↑ "

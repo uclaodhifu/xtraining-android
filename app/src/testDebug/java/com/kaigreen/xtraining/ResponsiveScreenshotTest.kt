@@ -25,7 +25,7 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-private fun responsiveDemoState(): UiState {
+internal fun responsiveDemoState(): UiState {
     val today = Day.today
     val w = Workout(
         id = "resp-today",

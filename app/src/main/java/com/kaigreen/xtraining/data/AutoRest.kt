@@ -80,6 +80,41 @@ object AutoRest {
         return exercise.sets.filter { if (checkedOnly) it.isDone else isComplete(it) }
     }
 
+    /** 某次训练里某个动作真正做完的组；有氧没有「组」的概念，原样返回 */
+    fun performedSets(
+        exercise: Exercise,
+        workout: Workout,
+        customPartMap: Map<String, String> = emptyMap()
+    ): List<SetRow> =
+        if (exercise.isCardio(customPartMap)) exercise.sets
+        else completedSets(exercise, workout.exercises, customPartMap)
+
+    /** 这个动作在 beforeDay 之前最近一次做完的组（workouts 按新 → 旧）；提示值、涨跌、通知共用 */
+    fun previousSets(
+        workouts: List<Workout>,
+        exerciseName: String,
+        beforeDay: String,
+        skipWorkoutId: String? = null,
+        customPartMap: Map<String, String> = emptyMap()
+    ): List<SetRow>? = workouts.firstNotNullOfOrNull { w ->
+        if (w.id == skipWorkoutId || w.date >= beforeDay) return@firstNotNullOfOrNull null
+        w.exercises.firstNotNullOfOrNull { ex ->
+            if (ex.name != exerciseName) null
+            else performedSets(ex, w, customPartMap).takeIf { it.isNotEmpty() }
+        }
+    }
+
+    /** 全 App 显示的「几组」：只算做完的力量 / 计时组 */
+    fun doneSetCount(workout: Workout, customPartMap: Map<String, String> = emptyMap()): Int =
+        effectiveProgress(workout.exercises, customPartMap).first
+
+    /** 全 App 显示的「总重量」（kg）：只算做完的组，跳过有氧和计时动作 */
+    fun doneVolumeKg(
+        workout: Workout,
+        customPartMap: Map<String, String> = emptyMap(),
+        timedMap: Map<String, Boolean> = emptyMap()
+    ): Double = effectiveVolumeKg(workout.exercises, customPartMap) { TimedExercise.isTimed(it, timedMap, customPartMap) }
+
     /** 按统一口径计算本次训练的力量/计时完成组数与总组数（供记录页、通知、首页、小结共用） */
     fun effectiveProgress(
         exercises: List<Exercise>,
