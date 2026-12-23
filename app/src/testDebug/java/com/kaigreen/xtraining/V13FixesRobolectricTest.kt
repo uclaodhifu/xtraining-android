@@ -37,6 +37,13 @@ class V13FixesRobolectricTest {
         Shadows.shadowOf(Looper.getMainLooper()).idle()
     }
 
+    /** 数据库和 DataStore 都是异步的，机器慢时固定等待不够：等到条件成立，最多 20 秒，超时后由紧跟着的断言报错 */
+    private fun awaitUntil(cond: () -> Boolean) {
+        val t0 = System.nanoTime()
+        while (!cond() && System.nanoTime() - t0 < 20_000_000_000L) drain(1)
+    }
+    private fun weightOn(day: String) = vm.uiState.value.weights.firstOrNull { it.date == day }?.kg
+
     @Before fun setUp() {
         repo.setActiveWorkout(null, false); repo.clearDraft()
         CardioTimerService.stopAndClear(app); CardioTimerService.consumeNotificationFinish(app)
@@ -74,7 +81,7 @@ class V13FixesRobolectricTest {
     }
     @Test fun r03_afterSave_background_noGhostDraft() {
         repo.setActiveWorkout(w("done", Day.today, Exercise(name = "卧推", sets = listOf(SetRow(w = "90", r = "8", done = true)))), false, true); drain()
-        vm.saveAndCloseLogSheet(); vm.confirmPendingSummary(); drain()
+        vm.saveAndCloseLogSheet(); vm.confirmPendingSummary(); awaitUntil { rows().size == 1 }; drain()
         assertEquals(1, rows().size)
         vm.flushDraftImmediately(); vm.refreshActiveDraftFromDisk(); drain()
         assertFalse("保存完切后台不应又变成有草稿", vm.uiState.value.hasDraft)
@@ -119,8 +126,9 @@ class V13FixesRobolectricTest {
         assertEquals("通知写的是 $shown", "60", res.updatedExercises[0].sets[0].r)
     }
     @Test fun r08_weightUndo_keepsNewValue() {
-        vm.logWeightKg(80.0); drain(); vm.deleteWeight(Day.today); drain()
-        vm.logWeightKg(75.0); drain(); vm.uiState.value.progressUndoItem!!.restore(); drain()
+        vm.logWeightKg(80.0); awaitUntil { weightOn(Day.today) == 80.0 }
+        vm.deleteWeight(Day.today); awaitUntil { weightOn(Day.today) == null }
+        vm.logWeightKg(75.0); awaitUntil { weightOn(Day.today) == 75.0 }; vm.uiState.value.progressUndoItem!!.restore(); drain()
         assertEquals(75.0, vm.uiState.value.weights.first { it.date == Day.today }.kg, 0.001)
     }
     @Test fun r09_clearDraftUndo_keepsNewlyEntered() {
@@ -133,7 +141,10 @@ class V13FixesRobolectricTest {
     @Test fun r10_clearData_undoRestoresTodayDraft() {
         repo.setActiveWorkout(w("d", Day.today, Exercise(name = "卧推", sets = listOf(SetRow(w = "90", r = "8", done = true)))), false, true); drain()
         var snap: com.kaigreen.xtraining.ui.ClearDataUndoSnapshot? = null
-        vm.clearSelectedData(true, false, false) { snap = it }; drain(); vm.restoreClearedData(snap!!); drain()
+        vm.clearSelectedData(true, false, false) { snap = it }; awaitUntil { snap != null }
+        assertNotNull("清空数据 20 秒内没有完成", snap)
+        assertNull("清空后草稿应已删除", repo.activeDraft.value)
+        vm.restoreClearedData(snap!!); awaitUntil { repo.activeDraft.value != null }
         assertEquals("d", ActiveWorkoutRepository.get(app).refreshFromDisk()?.id)
     }
     @Test fun r11_cardioEndFromNotification_withoutUi_isSaved() {
@@ -145,7 +156,7 @@ class V13FixesRobolectricTest {
         s.onStartCommand(android.content.Intent(app, CardioTimerService::class.java).setAction(CardioTimerService.ACTION_END_FROM_NOTIF), 0, 1); drain()
         // 重新打开 App：新的 ViewModel 从磁盘补存这段有氧
         CardioTimerService.forgetInMemoryForTest()
-        vm = XTrainingViewModel(app); job = GlobalScope.launch { vm.uiState.collect {} }; drain()
+        vm = XTrainingViewModel(app); job = GlobalScope.launch { vm.uiState.collect {} }; awaitUntil { rows().isNotEmpty() }; drain()
         val saved = rows().single()
         assertEquals("40", saved.exercises.single().sets.single().min)
         assertEquals(Day.today, saved.date)
@@ -168,10 +179,11 @@ class V13FixesRobolectricTest {
     }
 
     @Test fun r14_clearDataUndo_keepsWeightLoggedAfterClearing() {
-        vm.logWeightKg(80.0); vm.logWeightKg(79.0, date = "2026-01-05"); drain()
+        vm.logWeightKg(80.0); vm.logWeightKg(79.0, date = "2026-01-05"); awaitUntil { weightOn(Day.today) == 80.0 && weightOn("2026-01-05") == 79.0 }
         var snap: com.kaigreen.xtraining.ui.ClearDataUndoSnapshot? = null
-        vm.clearSelectedData(false, true, false) { snap = it }; drain()
-        vm.logWeightKg(75.0); drain(); vm.restoreClearedData(snap!!); drain()
+        vm.clearSelectedData(false, true, false) { snap = it }; awaitUntil { snap != null && vm.uiState.value.weights.isEmpty() }
+        vm.logWeightKg(75.0); awaitUntil { weightOn(Day.today) == 75.0 }
+        vm.restoreClearedData(snap!!); awaitUntil { weightOn("2026-01-05") != null }
         val byDay = vm.uiState.value.weights.associate { it.date to it.kg }
         assertEquals("清空后新记的保留", 75.0, byDay.getValue(Day.today), 0.001)
         assertEquals("清掉的旧记录回来", 79.0, byDay.getValue("2026-01-05"), 0.001)
